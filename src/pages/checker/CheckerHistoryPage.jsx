@@ -1,154 +1,211 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useNavigate, useOutletContext } from 'react-router-dom';
+import { useQueries } from '@tanstack/react-query';
+import { ChevronLeft, ChevronRight, CalendarCheck, Printer, RotateCcw, SearchX } from 'lucide-react';
 import { checkerAPI } from '../../api';
-import { format } from 'date-fns';
-import { Clock, TrendingUp, AlertTriangle, CheckCircle2, Package, User, Calendar, Printer } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { C } from './ui/tokens';
+import {
+  Button, Chip, SearchField, PageHeader, KpiStrip, StateCard, ErrorCard, StaleBanner, Skel,
+  fTime, fDate, dayKey,
+} from './ui/kit';
 
-function today() {
-  return new Date().toISOString().slice(0, 10);
-}
+// ─────────────────────────────────────────────────────────────────────────
+// Tarix — tekshiruvi yakunlangan buyurtmalar, Asia/Tashkent sanasi bo'yicha.
+// Backend kunni server vaqt zonasida kesadi, shuning uchun tanlangan kun va
+// undan oldingi kun so'raladi va natija Toshkent sanasi bo'yicha filtrlanadi.
+// ─────────────────────────────────────────────────────────────────────────
 
-function StatCard({ icon: Icon, label, value, color, bg }) {
-  return (
-    <div className={`${bg} rounded-2xl p-4 flex items-center gap-3`}>
-      <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-sm shrink-0">
-        <Icon size={19} className={color} />
-      </div>
-      <div>
-        <p className={`text-3xl font-black ${color}`}>{value}</p>
-        <p className="text-[11px] text-gray-500 font-medium">{label}</p>
-      </div>
-    </div>
-  );
-}
+const COLS = 'minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.2fr) 110px 140px 150px';
+const todayKey = () => dayKey(Date.now());
+const shiftDay = (key, n) => {
+  const d = new Date(`${key}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const hasStickers = (o) => Array.isArray(o.boxBreakdown) && o.boxBreakdown.some((b) => b && b.count > 0);
+// Qaytarilgandan keyin qayta yuborilganda backend checkingDeadline'ni checkingDoneAt ga tenglaydi
+const wasResubmitted = (o) => !!o.checkingDeadline && !!o.checkingDoneAt && new Date(o.checkingDeadline).getTime() === new Date(o.checkingDoneAt).getTime();
 
-function OrderRow({ order, index }) {
-  const navigate = useNavigate();
-  const doneAt   = order.checkingDoneAt   ? format(new Date(order.checkingDoneAt),   'HH:mm') : '—';
-  const deadline = order.checkingDeadline ? format(new Date(order.checkingDeadline), 'HH:mm') : '—';
-  return (
-    <div className={`bg-white rounded-2xl border-2 p-4 shadow-sm ${order.isLate ? 'border-red-200' : 'border-green-200'}`}>
-      <div className="flex items-start justify-between gap-3 mb-2">
-        <div>
-          <p className="font-mono text-sm font-black text-gray-900">#{index + 1}</p>
-          <p className="text-[11px] text-gray-400">{order.client?.orgName}</p>
-          <p className="text-[11px] text-gray-400 font-semibold">Faktura: {order.invoiceNumber || '—'}</p>
-        </div>
-        {order.isLate ? (
-          <span className="flex items-center gap-1 text-[10px] font-black px-2 py-1 rounded-lg bg-red-50 text-red-600 border border-red-200">
-            <AlertTriangle size={10} /> {order.diffMins} daq kech
-          </span>
-        ) : (
-          <span className="flex items-center gap-1 text-[10px] font-black px-2 py-1 rounded-lg bg-green-50 text-green-600 border border-green-200">
-            <CheckCircle2 size={10} /> {order.diffMins} daq erta
-          </span>
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 gap-1.5 mb-2">
-        {order.assignedPicker && (
-          <div className="flex items-center gap-1.5 px-2 py-1.5 bg-teal-50 rounded-lg">
-            <User size={10} className="text-teal-600 shrink-0" />
-            <span className="text-[10px] font-bold text-teal-800 truncate">{order.assignedPicker.fullName}</span>
-          </div>
-        )}
-        {order.marker && (
-          <div className="flex items-center gap-1.5 px-2 py-1.5 bg-purple-50 rounded-lg">
-            <User size={10} className="text-purple-600 shrink-0" />
-            <span className="text-[10px] font-bold text-purple-800 truncate">{order.marker.fullName}</span>
-          </div>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between text-[11px] text-gray-400">
-        <div className="flex items-center gap-1">
-          <Clock size={11} />
-          <span>Muddat: {deadline} · Yakunlandi: {doneAt}</span>
-        </div>
-        <span className="font-bold text-gray-600">{order.boxCount ? `${order.boxCount} quti` : ''}</span>
-      </div>
-
-      {order.boxCount > 0 && (
-        <button
-          onClick={() => navigate(`/checker/print/${order.id}`)}
-          className="w-full mt-3 flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-100 transition-colors"
-        >
-          <Printer size={13} /> Chek qog'ozni qayta chop etish
-        </button>
-      )}
-    </div>
-  );
+function resultOf(o) {
+  if (wasResubmitted(o)) return { tone: 'warning', icon: RotateCcw, label: 'Qaytarilgan', late: false };
+  if (o.isLate) return { tone: 'danger', label: `${o.diffMins} daq kech`, late: true };
+  return { tone: 'success', label: "O'z vaqtida", late: false };
 }
 
 export default function CheckerHistoryPage() {
-  const [date, setDate] = useState(today());
+  const { contentW } = useOutletContext();
+  const navigate = useNavigate();
+  const { logout } = useAuth();
+  const [date, setDate] = useState(todayKey());
+  const [search, setSearch] = useState('');
+  const [manual, setManual] = useState(false);
+  const today = todayKey();
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['checker-history', date],
-    queryFn: () => checkerAPI.getHistory({ date }),
-    select: r => r.data,
+  const qs = useQueries({
+    queries: [date, shiftDay(date, -1)].map((d) => ({
+      queryKey: ['checker-history', d],
+      queryFn: () => checkerAPI.getHistory({ date: d }),
+      staleTime: 30000,
+    })),
   });
+  const isLoading = qs.some((q) => q.isLoading);
+  const isFetching = qs.some((q) => q.isFetching);
+  const errQ = qs.find((q) => q.isError);
+  const hasData = qs.every((q) => q.data);
+  const hardError = !!errQ && !hasData;
+  const stale = !!errQ && hasData;
+  const dataUpdatedAt = Math.min(...qs.map((q) => q.dataUpdatedAt || 0));
 
-  const orders = data?.data  || [];
-  const stats  = data?.stats || { total: 0, lateCount: 0, earlyCount: 0, avgLateMinutes: 0 };
+  const orders = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    qs.forEach((q) => (q.data?.data?.data || []).forEach((o) => {
+      if (seen.has(o.id) || !o.checkingDoneAt || dayKey(o.checkingDoneAt) !== date) return;
+      seen.add(o.id); out.push(o);
+    }));
+    return out.sort((a, b) => new Date(b.checkingDoneAt) - new Date(a.checkingDoneAt));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qs[0].data, qs[1].data, date]);
+
+  const counted = orders.filter((o) => !wasResubmitted(o));
+  const late = counted.filter((o) => o.isLate);
+  const avgLate = late.length ? Math.round(late.reduce((s, o) => s + (o.diffMins || 0), 0) / late.length) : 0;
+
+  const needle = search.trim().toLowerCase();
+  const rows = orders.filter((o) => !needle || String(o.invoiceNumber || '').toLowerCase().includes(needle) || (o.client?.orgName || '').toLowerCase().includes(needle));
+
+  const refresh = async () => { setManual(true); try { await Promise.all(qs.map((q) => q.refetch())); } finally { setManual(false); } };
+  const relogin = () => { logout(); navigate('/login'); };
+  const reprint = (o) => navigate(`/checker/print/${o.id}`);
+
+  const meta = manual || (isFetching && !isLoading) ? 'Yangilanmoqda…'
+    : isLoading ? 'Yuklanmoqda…'
+      : hardError ? `So'nggi urinish ${fTime(errQ.errorUpdatedAt || Date.now(), true)}`
+        : `${orders.length} ta buyurtma · Yangilandi ${fTime(dataUpdatedAt, true)}`;
+
+  const useTable = contentW >= 980;
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-black text-gray-900 tracking-tight flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-sky-100 flex items-center justify-center">
-              <Calendar size={16} className="text-sky-600" />
-            </div>
-            Tarix
-          </h1>
-          <p className="text-sm text-gray-400 mt-0.5 ml-10 font-medium">Checking yakunlangan orderlar</p>
-        </div>
-        <label className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 rounded-xl shadow-sm cursor-pointer hover:border-sky-300 transition-colors">
-          <Calendar size={14} className="text-sky-500" />
+    <>
+      <PageHeader title="Tarix" subtitle="Tekshiruvi yakunlangan buyurtmalar (Asia/Tashkent vaqti)" meta={meta} onRefresh={refresh} refreshing={manual} />
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div role="group" aria-label="Sana" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button type="button" className="ck-ib bordered" aria-label="Oldingi kun" title="Oldingi kun" onClick={() => setDate(shiftDay(date, -1))}><ChevronLeft size={18} /></button>
           <input
-            type="date"
-            value={date}
-            max={today()}
-            onChange={e => setDate(e.target.value)}
-            className="text-sm font-bold text-gray-700 outline-none cursor-pointer bg-transparent"
+            type="date" className="ck-in" aria-label="Sana (Asia/Tashkent)" value={date} max={today}
+            onChange={(e) => { if (e.target.value) setDate(e.target.value > today ? today : e.target.value); }}
+            style={{ width: 160 }}
           />
-        </label>
+          <button type="button" className="ck-ib bordered" aria-label="Keyingi kun" title="Keyingi kun" disabled={date >= today} onClick={() => setDate(shiftDay(date, 1))}><ChevronRight size={18} /></button>
+          {date !== today && <Button variant="ghost" onClick={() => setDate(today)} style={{ padding: '0 12px' }}>Bugun</Button>}
+        </div>
+        <SearchField value={search} onChange={setSearch} style={{ marginLeft: 'auto' }} />
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard icon={Package}       label="Jami"               value={stats.total}          color="text-sky-600"   bg="bg-sky-50"   />
-        <StatCard icon={TrendingUp}    label="O'z vaqtida"        value={stats.earlyCount}     color="text-green-600" bg="bg-green-50" />
-        <StatCard icon={AlertTriangle} label="Kechikkan"          value={stats.lateCount}      color="text-red-600"   bg="bg-red-50"   />
-        <StatCard icon={Clock}         label="O'rtacha kechikish" value={`${stats.avgLateMinutes} daq`} color="text-amber-600" bg="bg-amber-50" />
-      </div>
+      {isLoading && <LoadingTable />}
+      {hardError && <ErrorCard error={errQ.error} endpoint="/checker/orders/history" onRetry={refresh} onRelogin={relogin} />}
 
-      {isLoading ? (
-        <div className="space-y-3">
-          {[1,2,3].map(i => (
-            <div key={i} className="bg-white rounded-2xl border border-gray-100 p-4 h-24 animate-pulse">
-              <div className="h-4 bg-gray-100 rounded w-1/3 mb-2" />
-              <div className="h-3 bg-gray-100 rounded w-1/2" />
+      {!isLoading && !hardError && (
+        <>
+          {stale && <StaleBanner at={dataUpdatedAt} onRetry={refresh} />}
+          <KpiStrip min={170} items={[
+            { label: 'Jami yakunlangan', value: orders.length },
+            { label: "O'z vaqtida", value: counted.length - late.length, color: counted.length - late.length ? C.success.text : C.ink },
+            { label: 'Kechikkan', value: late.length, color: late.length ? C.danger.text : C.ink },
+            { label: "O'rtacha kechikish", value: `${avgLate} daq` },
+          ]} />
+
+          {orders.length === 0 && (
+            <StateCard icon={CalendarCheck} title="Bu sanada yakunlangan buyurtma yo'q" text="Boshqa sanani tanlang yoki faktura raqami bo'yicha qidiring." />
+          )}
+          {orders.length > 0 && rows.length === 0 && (
+            <StateCard icon={SearchX} pad="48px 24px" title="Mos buyurtma topilmadi" text="Qidiruv shartini o'zgartiring."
+              action={<Button variant="sec" onClick={() => setSearch('')}>Qidiruvni tozalash</Button>} />
+          )}
+
+          {rows.length > 0 && useTable && (
+            <div role="table" aria-label={`Tarix, ${fDate(`${date}T12:00:00+05:00`)}`} style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' }}>
+              <div role="row" style={{ display: 'grid', gap: 16, padding: '10px 20px', background: C.headBg, borderBottom: `1px solid ${C.line}`, fontSize: 12, fontWeight: 600, color: C.muted, gridTemplateColumns: COLS }}>
+                <span role="columnheader">Faktura · Mijoz</span><span role="columnheader">Picker · Marker</span><span role="columnheader">Qutilar</span>
+                <span role="columnheader">Yakunlandi</span><span role="columnheader">Natija</span><span role="columnheader" aria-label="Amal" />
+              </div>
+              {rows.map((o) => {
+                const r = resultOf(o);
+                return (
+                  <div key={o.id} role="row" className="ck-row" style={{ display: 'grid', gap: 16, alignItems: 'center', padding: '14px 20px', borderBottom: `1px solid ${C.lineInner}`, gridTemplateColumns: COLS }}>
+                    <div role="cell" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                      <span className="tnum" style={{ fontSize: 15, fontWeight: 600 }}>{o.invoiceNumber}</span>
+                      <span className="ck-ell" style={{ fontSize: 14, color: C.ink2 }}>{o.client?.orgName || '—'}</span>
+                    </div>
+                    <div role="cell" style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 13, minWidth: 0 }}>
+                      <span className="ck-ell"><span style={{ color: C.muted }}>P</span> {o.assignedPicker?.fullName || '—'}</span>
+                      <span className="ck-ell"><span style={{ color: C.muted }}>M</span> {o.marker?.fullName || '—'}</span>
+                    </div>
+                    <div role="cell" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                      <span className="tnum" style={{ fontSize: 14, fontWeight: 500 }}>{o.boxCount ? `${o.boxCount} ta` : '—'}</span>
+                      {hasStickers(o) ? <Chip tone="neutral" icon={Printer}>Stiker bilan</Chip> : <Chip tone="neutral">Stikersiz</Chip>}
+                    </div>
+                    <div role="cell" className="tnum" style={{ display: 'flex', flexDirection: 'column', fontSize: 13 }}>
+                      <span style={{ fontWeight: 500 }}>{fTime(o.checkingDoneAt)}</span>
+                      <span style={{ color: C.muted }}>Muddat {fTime(o.checkingDeadline)}</span>
+                    </div>
+                    <div role="cell"><Chip tone={r.tone} icon={r.icon}>{r.label}</Chip></div>
+                    <div role="cell" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      {hasStickers(o) && <Button variant="sec" icon={Printer} onClick={() => reprint(o)} style={{ width: '100%', padding: '0 12px' }}>Qayta chop etish</Button>}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
-      ) : orders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm py-16 text-center">
-          <div className="w-14 h-14 mx-auto bg-sky-50 rounded-2xl flex items-center justify-center mb-3">
-            <Clock size={24} className="text-sky-200" />
-          </div>
-          <p className="text-gray-400 text-sm font-semibold">Bu kunda yakunlangan orderlar yo'q</p>
-          <p className="text-gray-300 text-xs mt-1">{format(new Date(date + 'T00:00:00'), 'dd.MM.yyyy')}</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <p className="text-xs text-gray-400 font-bold uppercase tracking-wider px-1">
-            {orders.length} ta order — {format(new Date(date + 'T00:00:00'), 'dd.MM.yyyy')}
-          </p>
-          {orders.map((o, i) => <OrderRow key={o.id} order={o} index={i} />)}
-        </div>
+          )}
+
+          {rows.length > 0 && !useTable && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(300px,1fr))', gap: 12 }}>
+              {rows.map((o) => {
+                const r = resultOf(o);
+                return (
+                  <article key={o.id} style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10, padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                        <span className="tnum" style={{ fontSize: 16, fontWeight: 600 }}>{o.invoiceNumber}</span>
+                        <span style={{ fontSize: 14, color: C.ink2 }}>{o.client?.orgName || '—'}</span>
+                      </div>
+                      <Chip tone={r.tone} icon={r.icon}>{r.label}</Chip>
+                    </div>
+                    <dl style={{ margin: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: '10px 16px', fontSize: 13 }}>
+                      <div><dt style={{ color: C.muted, fontSize: 12 }}>Picker</dt><dd style={{ margin: 0 }}>{o.assignedPicker?.fullName || '—'}</dd></div>
+                      <div><dt style={{ color: C.muted, fontSize: 12 }}>Marker</dt><dd style={{ margin: 0 }}>{o.marker?.fullName || '—'}</dd></div>
+                      <div><dt style={{ color: C.muted, fontSize: 12 }}>Yakunlandi</dt><dd className="tnum" style={{ margin: 0 }}>{fTime(o.checkingDoneAt)} <span style={{ color: C.muted }}>· muddat {fTime(o.checkingDeadline)}</span></dd></div>
+                      <div><dt style={{ color: C.muted, fontSize: 12 }}>Qutilar</dt><dd className="tnum" style={{ margin: 0 }}>{o.boxCount ? `${o.boxCount} ta` : '—'} · {hasStickers(o) ? 'Stiker bilan' : 'Stikersiz'}</dd></div>
+                    </dl>
+                    {hasStickers(o) && <Button variant="sec" h={44} icon={Printer} onClick={() => reprint(o)}>Stikerlarni qayta chop etish</Button>}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
+    </>
+  );
+}
+
+function LoadingTable() {
+  return (
+    <div aria-busy="true" aria-label="Yuklanmoqda" className="ck-skel" style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' }}>
+      <div style={{ display: 'grid', gap: 16, padding: '12px 20px', background: C.headBg, borderBottom: `1px solid ${C.line}`, gridTemplateColumns: COLS }}>
+        <Skel w="60%" bg={C.skel1} /><Skel w="40%" bg={C.skel1} /><Skel w="50%" bg={C.skel1} /><Skel w="50%" bg={C.skel1} /><Skel w="50%" bg={C.skel1} /><span />
+      </div>
+      {['55%', '70%', '45%', '62%', '50%', '66%'].map((a, i) => (
+        <div key={i} style={{ display: 'grid', gap: 16, alignItems: 'center', padding: '16px 20px', borderBottom: `1px solid ${C.lineInner}`, gridTemplateColumns: COLS }}>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Skel w={a} h={12} /><Skel w="70%" bg={C.skel3} /></span>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Skel w="60%" /><Skel w="45%" bg={C.skel3} /></span>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Skel w="55%" /><Skel w="60%" bg={C.skel3} /></span>
+          <Skel w="50%" h={12} /><Skel w="55%" h={12} /><Skel h={40} r={8} />
+        </div>
+      ))}
     </div>
   );
 }

@@ -1,813 +1,261 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ClipboardCheck, FileSpreadsheet, MessageSquareWarning, RotateCcw, Undo2, Ellipsis, PackageCheck, SearchX, RefreshCw } from 'lucide-react';
 import { checkerAPI } from '../../api';
-import toast from 'react-hot-toast';
-import { getErrorMessage } from '../../lib/errors';
-import { format } from 'date-fns';
+import { useAuth } from '../../context/AuthContext';
+import { C, MONO, SHADOW } from './ui/tokens';
 import {
-  CheckCircle2, Clock, AlertTriangle, Zap, Package,
-  TrendingUp, X, User, FileSpreadsheet, Eye, Box, Plus, Minus, Printer, RotateCcw, AlertCircle
-} from 'lucide-react';
-import { formatSum } from '../../lib/format';
+  Button, Chip, SearchField, Segmented, SortSelect, PageHeader, KpiStrip, StateCard, ErrorCard, StaleBanner, Skel,
+  fTime, fSum, initials, fileUrl, useNow,
+} from './ui/kit';
+import { mineState, ST_CHIP, timerOf } from './mineUtils';
+import { VerifyModal, ReturnModal, EtirozModal } from './MineModals';
 
-// ── Etiroz types (WRONG_AMOUNT/WRONG_DOCUMENT_NUMBER/ILLEGIBLE_DOCUMENT hujjat
-// bilan bog'liq bo'lgani uchun bu yerda yo'q — faqat mahsulot aniqligi bilan
-// bog'liq turlar, marker→picker etirozidagi bilan bir xil ro'yxat) ──────────
-const ETIROV_TYPES = [
-  { value: 'WRONG_QUANTITY',   label: 'Dori miqdori noto\'g\'ri (kam yoki ko\'p)' },
-  { value: 'WRONG_PRODUCT',    label: 'Noto\'g\'ri dori olib kelindi' },
-  { value: 'WRONG_SERIES',     label: 'Dorining seriyasi boshqa' },
-  { value: 'DAMAGED',          label: 'Dori shikastlangan / yaroqsiz' },
-  { value: 'MISSING_PRODUCT',  label: 'Dori ro\'yxatdagi mahsulot yo\'q' },
-  { value: 'OTHER',            label: 'Boshqa sabab (qo\'lda yozing)' },
-];
+// ─────────────────────────────────────────────────────────────────────────
+// Mening buyurtmalarim — qabul qilingan va tekshiruvdagi buyurtmalar.
+// Hujjatchi qaytargan buyurtma ham shu ro'yxatga keladi (backend getMine),
+// u uchun taymer o'rniga "Vaqt hisoblanmaydi" bloki va Qaytganlarga havola.
+// ─────────────────────────────────────────────────────────────────────────
 
-const BOX_TYPES = [
-  { value: 'SBOR',     label: 'Sbor' },
-  { value: 'ORIGINAL', label: 'Original' },
-  { value: 'XALTA',    label: 'Xalta' },
-];
+const dl = (d) => (d ? new Date(d).getTime() : Infinity);
 
-// ── Box breakdown (har doim 3 turi ham ko'rinadi: Sbor, Original, Xalta) ──────
-// Har bir turning soni alohida, doimiy maydon — checker birontasini
-// "kiritmasdan" o'tkazib yubora olmaydi, shuning uchun chop etishda 3 turning
-// hammasi (kerakli bo'lganlari) stiker sifatida chiqadi.
-function BoxBreakdownSection({ rows, setRows }) {
-  const total = rows.reduce((s, r) => s + (r.count || 0), 0);
-
-  const updateCount = (type, count) => {
-    setRows(prev => prev.map(r => r.type === type ? { ...r, count: Math.max(0, count) } : r));
-  };
-
-  return (
-    <div className="bg-sky-50 rounded-xl p-4 border-2 border-sky-200 space-y-3">
-      <div className="flex items-center gap-2">
-        <Box size={16} className="text-sky-600" />
-        <p className="font-black text-sky-900">Qutilar soni (har bir tur bo'yicha)</p>
-      </div>
-      <p className="text-xs text-gray-500 -mt-1">Sbor, Original va Xalta uchun sonini alohida kiriting (yo'q bo'lsa 0 qoldiring)</p>
-
-      <div className="space-y-2">
-        {BOX_TYPES.map(({ value, label }) => {
-          const row = rows.find(r => r.type === value) || { count: 0 };
-          return (
-            <div key={value} className="flex items-center gap-2 bg-white rounded-xl p-2 border border-sky-100">
-              <span className="flex-1 px-3 py-2 rounded-lg bg-gray-50 text-sm font-bold text-gray-800">
-                {label}
-              </span>
-              <div className="flex items-center gap-0.5 bg-gray-50 rounded-lg border border-gray-200 shrink-0">
-                <button type="button" onClick={() => updateCount(value, row.count - 1)}
-                  className="w-8 h-8 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                  <Minus size={13} />
-                </button>
-                <input
-                  type="number" min="0" value={row.count}
-                  onChange={e => updateCount(value, parseInt(e.target.value) || 0)}
-                  className="w-10 text-center text-sm font-black outline-none bg-transparent"
-                />
-                <button type="button" onClick={() => updateCount(value, row.count + 1)}
-                  className="w-8 h-8 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                  <Plus size={13} />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="flex items-center justify-between px-3.5 py-2.5 bg-sky-600 rounded-xl">
-        <span className="text-xs font-bold text-sky-100">Jami</span>
-        <span className="text-lg font-black text-white">{total} ta quti</span>
-      </div>
-    </div>
-  );
-}
-
-// ── Countdown ─────────────────────────────────────────────────────────────────
-function calcState(deadline, totalMinutes) {
-  const diff    = new Date(deadline) - new Date();
-  const overdue = diff < 0;
-  const abs     = Math.abs(diff);
-  const totalMs = totalMinutes * 60000;
-  const pct     = overdue ? 0 : Math.max(0, Math.min(100, (diff / totalMs) * 100));
-  return {
-    overdue, abs,
-    h: Math.floor(abs / 3600000),
-    m: Math.floor((abs % 3600000) / 60000),
-    s: Math.floor((abs % 60000) / 1000),
-    pct,
-    urgency: overdue ? 'overdue' : diff < 5*60000 ? 'critical' : diff < 15*60000 ? 'warning' : 'normal',
-  };
-}
-function useCountdown(deadline, totalMinutes) {
-  const [state, setState] = useState(() => calcState(deadline, totalMinutes));
-  useEffect(() => {
-    const t = setInterval(() => setState(calcState(deadline, totalMinutes)), 1000);
-    return () => clearInterval(t);
-  }, [deadline, totalMinutes]);
-  return state;
-}
-
-function TimerDisplay({ deadline, totalMinutes }) {
-  const { overdue, h, m, s, pct, urgency } = useCountdown(deadline, totalMinutes);
-  const c = {
-    normal:   { text: 'text-sky-600',    bar: 'bg-gradient-to-r from-sky-400 to-blue-500',   bg: 'bg-sky-50'   },
-    warning:  { text: 'text-amber-600',  bar: 'bg-gradient-to-r from-amber-400 to-orange-400', bg: 'bg-amber-50' },
-    critical: { text: 'text-red-600',    bar: 'bg-gradient-to-r from-red-500 to-orange-500',  bg: 'bg-red-50'   },
-    overdue:  { text: 'text-red-700',    bar: 'bg-red-500',                                   bg: 'bg-red-50'   },
-  }[urgency];
-  return (
-    <div className={`rounded-2xl p-4 ${c.bg}`}>
-      <div className="flex items-center justify-between mb-2">
-        <p className="text-[11px] font-black text-gray-500 uppercase tracking-widest">
-          {overdue ? 'Vaqt o\'tib ketdi' : 'Qolgan vaqt'}
-        </p>
-        {overdue && <AlertTriangle size={13} className="text-red-500" />}
-      </div>
-      <p className={`text-4xl font-black font-mono tracking-tight ${c.text}`}>
-        {overdue ? '+' : ''}{h > 0 ? `${h}:` : ''}{String(m).padStart(2,'0')}:{String(s).padStart(2,'0')}
-      </p>
-      {!overdue && (
-        <div className="mt-3 h-2 bg-white/70 rounded-full overflow-hidden">
-          <div className={`h-full rounded-full transition-all duration-1000 ${c.bar}`} style={{ width: `${pct}%` }} />
-        </div>
-      )}
-      {overdue && <p className="text-xs text-red-600 font-semibold mt-1.5">Kechikkan — tezroq yakunlang!</p>}
-    </div>
-  );
-}
-
-// ── Detail Modal ──────────────────────────────────────────────────────────────
-// Checker 2 xil rejimdan birini tanlaydi:
-//   'print'  — Sbor/Original/Xalta bo'yicha taqsimot kiritiladi, tasdiqdan
-//              keyin stiker chop etish sahifasiga o'tadi.
-//   'simple' — shunchaki umumiy quti sonini yozadi, stikersiz, checking
-//              shu zahoti yakunlanadi (chop etish sahifasiga o'tilmaydi).
-function DetailModal({ order, index, onClose, onComplete }) {
-  const [mode, setMode] = useState(null); // null | 'print' | 'simple'
-  const [rows, setRows] = useState(BOX_TYPES.map(t => ({ type: t.value, count: 0 })));
-  const [simpleCount, setSimpleCount] = useState(1);
-  const [error, setError] = useState('');
+export default function CheckerMinePage() {
+  const { contentW, isMobile, vw } = useOutletContext();
   const navigate = useNavigate();
-
   const qc = useQueryClient();
-  const mutation = useMutation({
-    // 'print' — faqat soni > 0 bo'lgan turlar yuboriladi (chop etishda shular
-    // uchun stiker chiqadi). 'simple' — shunchaki umumiy son yuboriladi.
-    mutationFn: () => mode === 'print'
-      ? checkerAPI.complete(order.id, { boxes: rows.filter(r => r.count > 0) })
-      : checkerAPI.complete(order.id, { boxCount: simpleCount }),
-    onSuccess: (res) => {
-      toast.success(res.data.message || 'Buyurtma tasdiqlandi!');
-      onComplete();
-      onClose();
-      qc.invalidateQueries(['checker-mine']);
-      qc.invalidateQueries(['checker-available']);
-      if (mode === 'print') navigate(`/checker/print/${order.id}`);
-    },
-    onError: e => toast.error(getErrorMessage(e)),
-  });
+  const { logout } = useAuth();
+  const now = useNow(1000);
 
-  const handleConfirm = () => {
-    if (mode === 'print' && !rows.some(r => r.count > 0)) {
-      setError('Kamida bitta tur uchun quti sonini kiriting (sbor, original yoki xalta)');
-      return;
-    }
-    if (mode === 'simple' && (!simpleCount || simpleCount < 1)) {
-      setError('Qutilar sonini to\'g\'ri kiriting');
-      return;
-    }
-    setError('');
-    mutation.mutate();
+  const q = useQuery({ queryKey: ['checker-mine'], queryFn: checkerAPI.getMine, refetchInterval: 15000 });
+  const all = useMemo(() => q.data?.data?.data || [], [q.data]);
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('deadline');
+  const [hidden, setHidden] = useState({});
+  const [menuFor, setMenuFor] = useState(null);
+  const [modal, setModal] = useState(null); // { type: 'verify'|'return'|'etiroz', id, dest? }
+  const [manual, setManual] = useState(false);
+
+  useEffect(() => {
+    if (!menuFor) return undefined;
+    const onDown = (e) => { if (!e.target.closest('[data-card-menu]')) setMenuFor(null); };
+    const onKey = (e) => { if (e.key === 'Escape') setMenuFor(null); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [menuFor]);
+
+  const visible = all.filter((o) => !hidden[o.id]);
+  const cnt = { normal: 0, approaching: 0, overdue: 0 };
+  visible.forEach((o) => { const s = mineState(o, now); if (cnt[s] != null) cnt[s] += 1; });
+  const needle = search.trim().toLowerCase();
+  let rows = visible.filter((o) => (filter === 'all' || mineState(o, now) === filter)
+    && (!needle || String(o.invoiceNumber || '').toLowerCase().includes(needle) || (o.client?.orgName || '').toLowerCase().includes(needle)));
+  if (sort === 'deadline') rows = rows.slice().sort((a, b) => (a.returnedToCheckingAt ? 1 : 0) - (b.returnedToCheckingAt ? 1 : 0) || dl(a.checkingDeadline) - dl(b.checkingDeadline));
+
+  const modalOrder = modal ? all.find((o) => o.id === modal.id) : null;
+
+  const refresh = async () => { setManual(true); try { await q.refetch(); } finally { setManual(false); } };
+  const relogin = () => { logout(); navigate('/login'); };
+  const invalidateAll = () => ['checker-mine', 'checker-available', 'checker-returned', 'checker-etirozli', 'checker-etirozlar-sent'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const done = (remove) => {
+    if (remove && modal) setHidden((h) => ({ ...h, [modal.id]: true }));
+    setModal(null);
+    invalidateAll();
   };
+  const forceRefresh = () => { setModal(null); invalidateAll(); };
+  const open = (type, o, dest) => { setMenuFor(null); setModal({ type, id: o.id, dest }); };
 
-  return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 shrink-0">
-          <div>
-            <h3 className="font-black text-gray-900">Buyurtma tafsilotlari</h3>
-            <p className="text-xs text-gray-400 mt-0.5">#{index + 1} · {order.client?.orgName}</p>
-          </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center">
-            <X size={16} className="text-gray-400" />
-          </button>
-        </div>
+  const stale = !!q.data && q.isError;
+  const hardError = q.isError && !q.data;
+  const meta = manual || (q.isFetching && !q.isLoading) ? 'Yangilanmoqda…'
+    : q.isLoading ? 'Yuklanmoqda…'
+      : hardError ? `So'nggi urinish ${fTime(q.errorUpdatedAt || Date.now(), true)}`
+        : `${visible.length} ta faol · Yangilandi ${fTime(q.dataUpdatedAt, true)}`;
 
-        {/* Content */}
-        <div className="overflow-y-auto flex-1 p-5 space-y-4">
-
-          {/* Client info */}
-          <div className="bg-sky-50 rounded-xl p-4 border border-sky-100">
-            <p className="text-[10px] font-black text-gray-400 uppercase tracking-wider mb-2">Klient</p>
-            <p className="font-black text-gray-900">{order.client?.orgName}</p>
-            <p className="text-xs text-gray-500 mt-0.5">{order.client?.address}</p>
-            <p className="text-xs text-gray-500">{order.client?.phone}</p>
-          </div>
-
-          {/* Doc numbers */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {[
-              { label: 'Shartnoma', val: order.contractNumber },
-              { label: 'Faktura',   val: order.invoiceNumber  },
-              { label: 'Lot',       val: order.lotNumber      },
-            ].map(({ label, val }) => (
-              <div key={label} className="bg-gray-50 rounded-xl p-3 text-center">
-                <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">{label}</p>
-                <p className="text-sm font-black text-gray-900 mt-0.5">{val || '—'}</p>
-              </div>
-            ))}
-          </div>
-
-          {/* Picker + Marker */}
-          <div className="grid grid-cols-2 gap-2">
-            {order.assignedPicker && (
-              <div className="bg-teal-50 rounded-xl p-3 border border-teal-100">
-                <div className="flex items-center gap-1.5 mb-1.5">
-                  <User size={12} className="text-teal-600" />
-                  <p className="text-[10px] font-black text-teal-600 uppercase">Picker</p>
-                </div>
-                <p className="text-sm font-bold text-gray-900">{order.assignedPicker.fullName}</p>
-                {order.pickingDoneAt && (
-                  <p className="text-[11px] text-gray-400 mt-0.5">
-                    {format(new Date(order.pickingDoneAt), 'dd.MM HH:mm')} da tugatdi
-                  </p>
-                )}
-              </div>
-            )}
-            {order.marker && (
-              <div className="bg-purple-50 rounded-xl p-3 border border-purple-100">
-                <div className="flex items-center gap-1.5 mb-1.5">
-                  <User size={12} className="text-purple-600" />
-                  <p className="text-[10px] font-black text-purple-600 uppercase">Marker</p>
-                </div>
-                <p className="text-sm font-bold text-gray-900">{order.marker.fullName}</p>
-                {order.markingDoneAt && (
-                  <p className="text-[11px] text-gray-400 mt-0.5">
-                    {format(new Date(order.markingDoneAt), 'dd.MM HH:mm')} da tugatdi
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Amount + Timer */}
-          <div className="flex items-center justify-between px-4 py-3 bg-gray-50 rounded-xl">
-            <div>
-              <p className="text-[10px] text-gray-400 font-medium">Umumiy summa</p>
-              <p className="text-lg font-black text-gray-900">{formatSum(order.totalAmount)} so'm</p>
-            </div>
-            <div className="text-right">
-              <p className="text-[10px] text-gray-400 font-medium">Muddat</p>
-              <p className="text-sm font-black text-sky-700">
-                {order.checkingDeadline ? format(new Date(order.checkingDeadline), 'HH:mm') : '—'}
-              </p>
-            </div>
-          </div>
-
-          {/* Excel files */}
-          <div className="space-y-1.5">
-            {order.markedExcelUrl && (
-              <a href={`${import.meta.env.VITE_API_URL?.replace('/api','') || 'http://localhost:5000'}${order.markedExcelUrl}`}
-                target="_blank" rel="noreferrer"
-                className="flex items-center gap-2 px-3 py-2.5 bg-purple-50 border border-purple-200 rounded-xl text-xs font-bold text-purple-700 hover:bg-purple-100 transition-colors">
-                <FileSpreadsheet size={14} /> Marking Excel ko'rish
-              </a>
-            )}
-          </div>
-
-          {/* Rejim tanlanmagan bo'lsa — 2 ta katta tugma */}
-          {mode === null && (
-            <div className="grid grid-cols-1 gap-2.5">
-              <p className="text-[11px] font-black text-gray-400 uppercase tracking-wider">Qanday yakunlaysiz?</p>
-              <button type="button" onClick={() => setMode('print')}
-                className="w-full flex items-center gap-3 px-4 py-3.5 rounded-xl border-2 border-sky-200 bg-sky-50 hover:bg-sky-100 transition-colors text-left">
-                <Printer size={18} className="text-sky-600 shrink-0" />
-                <div>
-                  <p className="text-sm font-black text-sky-900">Chek chiqarish</p>
-                  <p className="text-[11px] text-sky-600">Sbor / Original / Xalta bo'yicha kiritib, stiker chop etish</p>
-                </div>
-              </button>
-              <button type="button" onClick={() => setMode('simple')}
-                className="w-full flex items-center gap-3 px-4 py-3.5 rounded-xl border-2 border-gray-200 bg-gray-50 hover:bg-gray-100 transition-colors text-left">
-                <Box size={18} className="text-gray-500 shrink-0" />
-                <div>
-                  <p className="text-sm font-black text-gray-800">Chek chiqarmasdan davom etish</p>
-                  <p className="text-[11px] text-gray-500">Faqat umumiy quti sonini yozib yakunlash (stikersiz)</p>
-                </div>
-              </button>
-            </div>
-          )}
-
-          {/* Chek bilan — tur bo'yicha taqsimot */}
-          {mode === 'print' && (
-            <BoxBreakdownSection rows={rows} setRows={r => { setError(''); setRows(r); }} />
-          )}
-
-          {/* Cheksiz — shunchaki umumiy son */}
-          {mode === 'simple' && (
-            <div className="bg-gray-50 rounded-xl p-4 border-2 border-gray-200 space-y-3">
-              <p className="font-black text-gray-800">Qutilar soni</p>
-              <p className="text-xs text-gray-500 -mt-2">Chek/stiker chiqarilmaydi, faqat umumiy son saqlanadi</p>
-              <div className="flex items-center gap-2 bg-white rounded-xl p-2 border border-gray-200 w-fit">
-                <button type="button" onClick={() => { setError(''); setSimpleCount(c => Math.max(1, c - 1)); }}
-                  className="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                  <Minus size={15} />
-                </button>
-                <input
-                  type="number" min="1" value={simpleCount}
-                  onChange={e => { setError(''); setSimpleCount(Math.max(1, parseInt(e.target.value) || 1)); }}
-                  className="w-14 text-center text-lg font-black outline-none bg-transparent"
-                />
-                <button type="button" onClick={() => { setError(''); setSimpleCount(c => c + 1); }}
-                  className="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                  <Plus size={15} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {mode !== null && (
-            <button type="button" onClick={() => { setMode(null); setError(''); }}
-              className="text-xs font-bold text-gray-400 hover:text-gray-600 transition-colors">
-              ← Orqaga
-            </button>
-          )}
-
-          {error && <p className="text-xs text-red-600 font-semibold -mt-2">{error}</p>}
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 pb-5 pt-3 border-t border-gray-100 shrink-0 flex gap-3">
-          <button onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-gray-50">
-            Yopish
-          </button>
-          {mode !== null && (
-            <button
-              onClick={handleConfirm}
-              disabled={mutation.isPending}
-              className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white text-sm font-bold
-                hover:from-sky-600 hover:to-blue-700 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
-            >
-              {mutation.isPending
-                ? <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Saqlanmoqda...</>
-                : mode === 'print'
-                  ? <><Printer size={15} /> Tasdiqlash va chek chiqarish</>
-                  : <><CheckCircle2 size={15} /> Tasdiqlash</>}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Etiroz bildirish modali (orderni qaytarmasdan, picker yoki markerga) ─────
-// Diqqat: submit bosilgan zahoti tanlangan xodimga DARHOL 5 ball jarima
-// yoziladi — order hech qayerga qaytmaydi, checker checkingni davom ettiraveradi.
-function EtirozModal({ order, onClose, onDone }) {
-  const [target, setTarget] = useState(order.assignedPicker ? 'PICKER' : 'MARKER');
-  const [selected, setSelected] = useState([]);
-  const [comment, setComment] = useState('');
-
-  const toggleType = (value) => {
-    setSelected(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value]);
-  };
-
-  const targetName = target === 'PICKER' ? order.assignedPicker?.fullName : order.marker?.fullName;
-
-  const mutation = useMutation({
-    mutationFn: () => checkerAPI.raiseEtirov(order.id, { target, types: selected, comment: comment.trim() || undefined }),
-    onSuccess: (res) => {
-      toast.success(res.data.message || 'Etiroz yuborildi');
-      onDone();
-      onClose();
-    },
-    onError: e => toast.error(getErrorMessage(e)),
-  });
-
-  const canSubmit = selected.length > 0 && !(selected.includes('OTHER') && !comment.trim());
-
-  return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 shrink-0">
-          <div>
-            <h3 className="font-black text-gray-900">Etiroz bildirish</h3>
-            <p className="text-xs text-gray-400 mt-0.5">#{order.invoiceNumber} · {order.client?.orgName}</p>
-          </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center transition-colors">
-            <X size={16} className="text-gray-400" />
-          </button>
-        </div>
-
-        <div className="overflow-y-auto flex-1 p-5 space-y-4">
-          {/* Kimga */}
-          <div>
-            <p className="text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2">Kimga qaratilgan?</p>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setTarget('PICKER')} disabled={!order.assignedPicker}
-                className={`flex items-center gap-2 px-3.5 py-3 rounded-xl border-2 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-                  target === 'PICKER' ? 'border-teal-500 bg-teal-50' : 'border-gray-100 hover:border-teal-200'
-                }`}>
-                <User size={14} className={target === 'PICKER' ? 'text-teal-600' : 'text-gray-400'} />
-                <div className="min-w-0">
-                  <p className={`text-xs font-black ${target === 'PICKER' ? 'text-teal-800' : 'text-gray-600'}`}>Picker</p>
-                  <p className="text-[10px] text-gray-400 truncate">{order.assignedPicker?.fullName || '—'}</p>
-                </div>
-              </button>
-              <button type="button" onClick={() => setTarget('MARKER')} disabled={!order.marker}
-                className={`flex items-center gap-2 px-3.5 py-3 rounded-xl border-2 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-                  target === 'MARKER' ? 'border-purple-500 bg-purple-50' : 'border-gray-100 hover:border-purple-200'
-                }`}>
-                <User size={14} className={target === 'MARKER' ? 'text-purple-600' : 'text-gray-400'} />
-                <div className="min-w-0">
-                  <p className={`text-xs font-black ${target === 'MARKER' ? 'text-purple-800' : 'text-gray-600'}`}>Marker</p>
-                  <p className="text-[10px] text-gray-400 truncate">{order.marker?.fullName || '—'}</p>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Sabablar */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-black text-gray-400 uppercase tracking-wider">Sabab(lar)ni tanlang — bir nechtasi mumkin</p>
-            {ETIROV_TYPES.map(t => {
-              const checked = selected.includes(t.value);
-              return (
-                <button key={t.value} onClick={() => toggleType(t.value)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl border-2 text-left transition-all ${
-                    checked ? 'border-red-400 bg-red-50' : 'border-gray-100 hover:border-red-200 hover:bg-red-50/30'
-                  }`}>
-                  <div className={`w-4 h-4 rounded shrink-0 border-2 flex items-center justify-center ${
-                    checked ? 'border-red-500 bg-red-500' : 'border-gray-300'
-                  }`}>
-                    {checked && <CheckCircle2 size={11} className="text-white" strokeWidth={3} />}
-                  </div>
-                  <span className={`text-sm font-semibold ${checked ? 'text-red-800' : 'text-gray-700'}`}>{t.label}</span>
-                </button>
-              );
-            })}
-            {selected.includes('OTHER') && (
-              <textarea
-                value={comment}
-                onChange={e => setComment(e.target.value)}
-                placeholder="Batafsil izoh yozing..."
-                rows={3}
-                className="w-full mt-2 px-3.5 py-3 rounded-xl border-2 border-gray-200 focus:border-red-400 outline-none text-sm resize-none transition-colors"
-              />
-            )}
-          </div>
-
-          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 font-medium flex gap-2">
-            <AlertCircle size={14} className="shrink-0 mt-0.5" />
-            Order hech qayerga qaytmaydi, checking davom etadi. Lekin{' '}
-            <strong>{targetName || 'tanlangan xodim'}ga darhol 5 ball jarima yoziladi</strong>{' '}
-            — javob berish-bermasligidan qat'iy nazar.
-          </p>
-        </div>
-
-        <div className="px-5 pb-5 pt-3 border-t border-gray-100 shrink-0 flex gap-3">
-          <button onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-gray-50 transition-colors">
-            Bekor qilish
-          </button>
-          <button
-            onClick={() => mutation.mutate()}
-            disabled={!canSubmit || mutation.isPending}
-            className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-red-500 to-rose-600 text-white text-sm font-bold
-              hover:from-red-600 hover:to-rose-700 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
-          >
-            {mutation.isPending
-              ? <><span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Yuborilmoqda...</>
-              : `Etiroz yuborish${selected.length > 1 ? ` (${selected.length} ta)` : ''}`}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Markinga/pikingga qaytarish modali (sababi so'raladi) ─────────────────────
-// target: 'marking' — xato belgilashda (marker qayta yuklaydi)
-//         'picking' — xato yig'ishning o'zida (marking butunlay o'tkazib yuboriladi)
-const RETURN_TARGET_META = {
-  marking: {
-    title: 'Orderni markinga qaytarish',
-    mutate: (id, reason) => checkerAPI.returnToMarking(id, reason),
-    note: 'Bu buyurtma aynan shu buyurtma uchun marklagan markerning "Qaytgan buyurtmalar" sahifasiga tushadi.',
-    defaultMessage: 'Buyurtma marking bo\'limiga qaytarildi',
-  },
-  picking: {
-    title: 'Orderni pikingga qaytarish',
-    mutate: (id, reason) => checkerAPI.returnToPicking(id, reason),
-    note: 'Marking bosqichi butunlay o\'tkazib yuboriladi — order aynan shu buyurtmani yig\'gan pickerning "Qaytgan buyurtmalar" sahifasiga tushadi.',
-    defaultMessage: 'Buyurtma picking bo\'limiga qaytarildi',
-  },
-};
-
-function ReturnModal({ order, target, onClose, onDone }) {
-  const [reason, setReason] = useState('');
-  const meta = RETURN_TARGET_META[target];
-
-  const mutation = useMutation({
-    mutationFn: () => meta.mutate(order.id, reason),
-    onSuccess: (res) => {
-      toast.success(res.data.message || meta.defaultMessage);
-      onDone();
-      onClose();
-    },
-    onError: e => toast.error(getErrorMessage(e)),
-  });
-
-  return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
-          <div>
-            <h3 className="font-black text-gray-900">{meta.title}</h3>
-            <p className="text-xs text-gray-400 mt-0.5">#{order.invoiceNumber} · {order.client?.orgName}</p>
-          </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center transition-colors">
-            <X size={16} className="text-gray-400" />
-          </button>
-        </div>
-
-        <div className="p-5 space-y-2.5">
-          <p className="text-[11px] font-black text-gray-400 uppercase tracking-wider">Qaytarish sababi</p>
-          <textarea
-            value={reason}
-            onChange={e => setReason(e.target.value)}
-            placeholder="Masalan: mahsulot noto'g'ri belgilangan, seriya raqami mos emas..."
-            rows={4}
-            className="w-full px-3.5 py-3 rounded-xl border-2 border-gray-200 focus:border-amber-400 outline-none text-sm resize-none transition-colors"
-          />
-          <p className="text-[11px] text-gray-400">{meta.note}</p>
-        </div>
-
-        <div className="px-5 pb-5 flex gap-3">
-          <button onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-gray-50 transition-colors">
-            Bekor qilish
-          </button>
-          <button
-            onClick={() => mutation.mutate()}
-            disabled={!reason.trim() || mutation.isPending}
-            className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-sm font-bold
-              hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
-          >
-            {mutation.isPending
-              ? <><span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Qaytarilmoqda...</>
-              : <><RotateCcw size={14} /> Qaytarish</>}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Order card ────────────────────────────────────────────────────────────────
-function MineCard({ order, index }) {
-  const [showDetail, setShowDetail] = useState(false);
-  const [done, setDone] = useState(false);
-  const [returnTarget, setReturnTarget] = useState(null); // null | 'marking' | 'picking'
-  const [returnedTo, setReturnedTo] = useState(null); // null | 'marking' | 'picking'
-  const [showEtiroz, setShowEtiroz] = useState(false);
-  const isOverdue = order.checkingDeadline && new Date(order.checkingDeadline) < new Date();
-  const canEtiroz = !!(order.assignedPicker || order.marker);
-  const qc = useQueryClient();
-
-  if (returnedTo) {
-    return (
-      <div className="bg-white rounded-2xl border-2 border-amber-300 shadow-sm flex flex-col items-center justify-center py-12 gap-3">
-        <div className="w-14 h-14 rounded-full bg-amber-100 flex items-center justify-center">
-          <RotateCcw size={26} className="text-amber-500" />
-        </div>
-        <p className="text-sm font-black text-amber-700">
-          {returnedTo === 'picking' ? 'Picking bo\'limiga qaytarildi!' : 'Marking bo\'limiga qaytarildi!'}
-        </p>
-        <p className="text-xs text-gray-400">#{index + 1}</p>
-      </div>
-    );
-  }
-
-  if (done) {
-    return (
-      <div className="bg-white rounded-2xl border-2 border-green-300 shadow-sm flex flex-col items-center justify-center py-12 gap-3">
-        <div className="w-14 h-14 rounded-full bg-green-100 flex items-center justify-center animate-bounce">
-          <CheckCircle2 size={30} className="text-green-500" />
-        </div>
-        <p className="text-sm font-black text-green-700">In Transit ga o'tdi!</p>
-        <p className="text-xs text-gray-400">#{index + 1}</p>
-      </div>
-    );
-  }
+  const cols = contentW >= 1000 ? 'minmax(190px,1.3fr) minmax(170px,1fr) minmax(180px,1fr) minmax(220px,1fr)' : contentW >= 600 ? 'minmax(0,1fr) minmax(0,1fr)' : 'minmax(0,1fr)';
+  const inline = contentW >= 760;
 
   return (
     <>
-      {showDetail && (
-        <DetailModal
-          order={order}
-          index={index}
-          onClose={() => setShowDetail(false)}
-          onComplete={() => setDone(true)}
-        />
-      )}
-      {returnTarget && (
-        <ReturnModal
-          order={order}
-          target={returnTarget}
-          onClose={() => setReturnTarget(null)}
-          onDone={() => {
-            setReturnedTo(returnTarget);
-            qc.invalidateQueries(['checker-mine']);
-            qc.invalidateQueries(['checker-available']);
-          }}
-        />
-      )}
-      {showEtiroz && (
-        <EtirozModal
-          order={order}
-          onClose={() => setShowEtiroz(false)}
-          onDone={() => qc.invalidateQueries(['checker-mine'])}
-        />
+      <PageHeader title="Mening buyurtmalarim" subtitle="Qabul qilingan va tekshiruv jarayonidagi buyurtmalar" meta={meta} onRefresh={refresh} refreshing={manual} />
+
+      {q.isLoading && <LoadingCards cols={cols} />}
+      {hardError && <ErrorCard error={q.error} endpoint="/checker/orders/mine" onRetry={refresh} onRelogin={relogin} />}
+
+      {!q.isLoading && !hardError && visible.length === 0 && (
+        <StateCard icon={PackageCheck} title="Hozircha buyurtmalar yo'q" text="Yangi buyurtma qabul qilganingizda u shu yerda ko'rinadi." action={<Button variant="sec" icon={RefreshCw} loading={manual} loadingLabel="Yangilanmoqda" onClick={refresh}>Yangilash</Button>} />
       )}
 
-      <div className={`bg-white rounded-2xl border-2 shadow-sm hover:shadow-md transition-all ${
-        isOverdue ? 'border-red-300' : 'border-sky-200'
-      }`}>
-        <div className="p-4">
-          {/* Header */}
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <p className="font-mono text-base font-black text-gray-900">#{index + 1}</p>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Qabul: {order.checkingStartedAt ? format(new Date(order.checkingStartedAt), 'HH:mm') : '—'}
-              </p>
-            </div>
-            {isOverdue && (
-              <span className="flex items-center gap-1 text-[10px] font-black text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded-lg">
-                <AlertTriangle size={10} /> KECHIKKAN
-              </span>
-            )}
+      {!q.isLoading && !hardError && visible.length > 0 && (
+        <>
+          {stale && <StaleBanner at={q.dataUpdatedAt} onRetry={refresh} />}
+          <KpiStrip items={[
+            { label: 'Faol buyurtmalar', value: visible.length },
+            { label: 'Muddat yaqinlashmoqda', value: cnt.approaching, color: cnt.approaching ? C.warning.text : C.ink },
+            { label: 'Kechikkan', value: cnt.overdue, color: cnt.overdue ? C.danger.text : C.ink },
+          ]} />
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <SearchField value={search} onChange={setSearch} />
+            <Segmented label="Filtr" value={filter} onChange={setFilter} options={[
+              { value: 'all', label: 'Barchasi', count: visible.length },
+              { value: 'normal', label: 'Jarayonda', count: cnt.normal },
+              { value: 'approaching', label: 'Muddat yaqin', count: cnt.approaching },
+              { value: 'overdue', label: 'Kechikkan', count: cnt.overdue },
+            ]} />
+            <SortSelect value={sort} onChange={setSort} options={[['deadline', 'Muddati yaqini birinchi'], ['server', 'Server tartibi']]} />
           </div>
 
-          {/* Client */}
-          <div className="flex items-center gap-2 mb-3 p-2.5 bg-gray-50 rounded-xl">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-400 to-blue-500 flex items-center justify-center text-white font-black text-sm shrink-0">
-              {order.client?.orgName?.charAt(0)}
-            </div>
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-gray-900 truncate">{order.client?.orgName}</p>
-              <p className="text-[11px] text-gray-400">{order.invoiceNumber}</p>
-            </div>
-          </div>
-
-          {/* Picker + Marker */}
-          <div className="grid grid-cols-2 gap-1.5 mb-3">
-            {order.assignedPicker && (
-              <div className="flex items-center gap-1.5 px-2.5 py-2 bg-teal-50 rounded-xl border border-teal-100">
-                <User size={11} className="text-teal-600 shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[9px] text-gray-400 font-bold">PICKER</p>
-                  <p className="text-[11px] font-bold text-teal-800 truncate">{order.assignedPicker.fullName}</p>
-                </div>
-              </div>
-            )}
-            {order.marker && (
-              <div className="flex items-center gap-1.5 px-2.5 py-2 bg-purple-50 rounded-xl border border-purple-100">
-                <User size={11} className="text-purple-600 shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[9px] text-gray-400 font-bold">MARKER</p>
-                  <p className="text-[11px] font-bold text-purple-800 truncate">{order.marker.fullName}</p>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Timer */}
-          <TimerDisplay deadline={order.checkingDeadline} totalMinutes={order.checkingDuration} />
-
-          {/* Meta */}
-          <div className="flex items-center justify-between mt-3">
-            <div className="flex items-center gap-1.5">
-              <Clock size={12} className="text-gray-400" />
-              <span className="text-xs text-gray-500 font-medium">
-                Muddat: {order.checkingDeadline ? format(new Date(order.checkingDeadline), 'HH:mm') : '—'}
-              </span>
-            </div>
-            <span className="text-xs font-bold text-gray-700">{formatSum(order.totalAmount)} so'm</span>
-          </div>
-        </div>
-
-        <div className="px-4 pb-4 space-y-2">
-          <button
-            onClick={() => setShowDetail(true)}
-            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-white
-              bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700
-              shadow-md shadow-sky-200 transition-all"
-          >
-            <Eye size={15} /> Detail ko'rish va tasdiqlash
-          </button>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => setReturnTarget('marking')}
-              className="flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold
-                border-2 border-amber-300 text-amber-700 bg-amber-50 hover:bg-amber-100 transition-all"
-            >
-              <RotateCcw size={13} /> Markinga qaytarish
-            </button>
-            <button
-              onClick={() => setReturnTarget('picking')}
-              className="flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold
-                border-2 border-red-300 text-red-700 bg-red-50 hover:bg-red-100 transition-all"
-            >
-              <RotateCcw size={13} /> Pikingga qaytarish
-            </button>
-          </div>
-          {canEtiroz && (
-            <button
-              onClick={() => setShowEtiroz(true)}
-              className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold
-                border-2 border-gray-200 text-gray-600 bg-gray-50 hover:bg-gray-100 transition-all"
-              title="Orderni qaytarmasdan, faqat etiroz bildirish (darhol 5 ball jarima)"
-            >
-              <AlertCircle size={13} /> Etiroz bildirish (qaytarmasdan)
-            </button>
+          {rows.length === 0 && (
+            <StateCard icon={SearchX} pad="48px 24px" title="Mos buyurtma topilmadi" text="Qidiruv yoki filtr shartlarini o'zgartiring."
+              action={<Button variant="sec" onClick={() => { setSearch(''); setFilter('all'); }}>Filtrlarni tozalash</Button>} />
           )}
-        </div>
-      </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {rows.map((o) => (
+              <MineCard
+                key={o.id} o={o} now={now} cols={cols} inline={inline}
+                menuOpen={menuFor === o.id} onMenu={() => setMenuFor((m) => (m === o.id ? null : o.id))}
+                onVerify={() => open('verify', o)} onRetM={() => open('return', o, 'marking')} onRetP={() => open('return', o, 'picking')} onEtiroz={() => open('etiroz', o)}
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {modal && modalOrder && modal.type === 'verify' && (
+        <VerifyModal order={modalOrder} now={now} mobile={isMobile} wide={vw >= 900} onClose={() => setModal(null)} onDone={() => done(true)} onRefreshList={forceRefresh} />
+      )}
+      {modal && modalOrder && modal.type === 'return' && (
+        <ReturnModal order={modalOrder} initialDest={modal.dest} mobile={isMobile} onClose={() => setModal(null)} onDone={() => done(true)} onRefreshList={forceRefresh} />
+      )}
+      {modal && modalOrder && modal.type === 'etiroz' && (
+        <EtirozModal order={modalOrder} mobile={isMobile} onClose={() => setModal(null)} onDone={() => done(false)} onRefreshList={forceRefresh} />
+      )}
     </>
   );
 }
 
-function StatsRow({ orders }) {
-  const overdue = orders.filter(o => o.checkingDeadline && new Date(o.checkingDeadline) < new Date()).length;
+function Avatar({ name }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-      {[
-        { label: 'Jami',         val: orders.length,       icon: Package,      color: 'text-sky-600',   bg: 'bg-sky-50'   },
-        { label: 'O\'z vaqtida', val: orders.length - overdue, icon: TrendingUp, color: 'text-green-600', bg: 'bg-green-50' },
-        { label: 'Kechikkan',   val: overdue,              icon: AlertTriangle, color: 'text-red-600',   bg: 'bg-red-50'   },
-      ].map(({ label, val, icon: Icon, color, bg }) => (
-        <div key={label} className={`${bg} rounded-2xl p-3.5 flex items-center gap-3`}>
-          <div className="w-9 h-9 bg-white rounded-xl flex items-center justify-center shadow-sm shrink-0">
-            <Icon size={17} className={color} />
-          </div>
-          <div>
-            <p className={`text-2xl font-black ${color}`}>{val}</p>
-            <p className="text-[11px] text-gray-500 font-medium">{label}</p>
-          </div>
-        </div>
-      ))}
-    </div>
+    <span aria-hidden="true" style={{ width: 30, height: 30, flex: 'none', borderRadius: 15, background: C.track, color: C.ink3, fontSize: 11, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{initials(name)}</span>
   );
 }
 
-export default function CheckerMinePage() {
-  const { data: orders = [], isLoading } = useQuery({
-    queryKey: ['checker-mine'],
-    queryFn: checkerAPI.getMine,
-    refetchInterval: 15000,
-    select: r => r.data.data || [],
-  });
+function MineCard({ o, now, cols, inline, menuOpen, onMenu, onVerify, onRetM, onRetP, onEtiroz }) {
+  const stt = mineState(o, now);
+  const chip = ST_CHIP[stt];
+  const tm = timerOf(o, now);
+  const excel = fileUrl(o.markedExcelUrl);
+  const border = stt === 'overdue' ? C.danger.border : stt === 'approaching' ? C.warning.border : C.line;
+  const returned = stt === 'returned';
+  const actBtn = { height: 40, padding: '0 12px', fontSize: 13, gap: 6, color: C.ink2 };
+  const menuBtn = { height: 48, padding: '0 16px', fontWeight: 400 };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-black text-gray-900 tracking-tight">Mening buyurtmalarim</h1>
-        <p className="text-sm text-gray-400 mt-0.5 font-medium">Men qabul qilgan va tekshirayotgan orderlar</p>
-      </div>
-
-      {isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1,2].map(i => (
-            <div key={i} className="bg-white rounded-2xl border border-gray-100 p-4 h-72 animate-pulse">
-              <div className="h-4 bg-gray-100 rounded w-1/3 mb-3" />
-              <div className="h-12 bg-gray-100 rounded mb-3" />
-              <div className="h-20 bg-gray-100 rounded" />
+    <article aria-label={o.invoiceNumber} data-card-id={o.id} style={{ background: '#fff', borderRadius: 10, border: `1px solid ${border}` }}>
+      <div style={{ display: 'grid', gap: 20, padding: '18px 20px', alignItems: 'start', gridTemplateColumns: cols }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <span className="tnum" style={{ fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em', lineHeight: 1.25 }}>{o.invoiceNumber}</span>
+          <span style={{ fontSize: 14, color: C.ink2 }}>{o.client?.orgName || '—'}</span>
+          <Chip tone={chip[1]} style={{ alignSelf: 'flex-start' }}>{chip[0]}</Chip>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+          {[['Picker', o.assignedPicker?.fullName], ['Marker', o.marker?.fullName]].map(([role, name]) => (
+            <div key={role} style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <Avatar name={name} />
+              <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.3 }}>
+                <span style={{ fontSize: 12, color: C.muted }}>{role}</span>
+                <span className="ck-ell" style={{ fontSize: 14 }}>{name || '—'}</span>
+              </div>
             </div>
           ))}
         </div>
-      ) : orders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm py-20 text-center">
-          <div className="w-16 h-16 mx-auto bg-sky-50 rounded-2xl flex items-center justify-center mb-4">
-            <Zap size={28} className="text-sky-300" />
+        <dl style={{ margin: 0, display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr)', gap: '4px 12px', fontSize: 13, alignContent: 'start' }}>
+          <dt style={{ color: C.muted }}>Shartnoma</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{o.contractNumber || '—'}</dd>
+          <dt style={{ color: C.muted }}>Lot</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{o.lotNumber || '—'}</dd>
+          <dt style={{ color: C.muted }}>Summa</dt><dd className="tnum" style={{ margin: 0 }}>{fSum(o.totalAmount)}</dd>
+          <dt style={{ color: C.muted }}>Excel</dt>
+          <dd style={{ margin: 0 }}>
+            {excel
+              ? <a className="ck-link" href={excel} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 500 }}><FileSpreadsheet size={15} aria-hidden="true" />Marking Excel</a>
+              : <span style={{ color: C.muted }}>Biriktirilmagan</span>}
+          </dd>
+        </dl>
+        {!returned ? (
+          <div role="timer" aria-label={tm.aria} style={{ borderRadius: 8, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6, border: `1px solid ${tm.t.border}`, background: tm.t.bg }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: tm.t.lc }}>{tm.t.label}</span>
+              <span className="tnum" style={{ fontSize: 12, color: C.muted }}>Muddat {fTime(o.checkingDeadline)}</span>
+            </div>
+            <span className="tnum" style={{ fontFamily: MONO, fontSize: 24, fontWeight: 600, lineHeight: 1.2, color: tm.t.color }}>{tm.text}</span>
+            <div style={{ height: 4, borderRadius: 2, background: tm.t.track }}>
+              <div style={{ height: 4, borderRadius: 2, width: `${tm.pct}%`, background: tm.t.bar }} />
+            </div>
           </div>
-          <p className="text-gray-500 text-sm font-semibold">Hozircha biriktrilgan order yo'q</p>
-          <p className="text-gray-300 text-xs mt-1">Mavjud buyurtmalardan birini qabul qiling</p>
+        ) : (
+          <div style={{ border: `1px solid ${C.warning.border}`, background: C.warning.box, borderRadius: 8, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13, color: C.warning.text }}>
+            <span style={{ fontWeight: 600 }}>Vaqt hisoblanmaydi</span>
+            <span style={{ overflowWrap: 'anywhere' }}>Hujjatchi qaytargan: «{o.returnReason || "sabab ko'rsatilmagan"}»</span>
+            <span>Bu yerda amal bajarilmaydi. Tuzatish va qayta yuborish faqat Qaytganlar sahifasida.</span>
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '12px 20px', borderTop: `1px solid ${C.lineInner}`, background: C.footBg, borderRadius: '0 0 10px 10px' }}>
+        <span className="tnum" style={{ fontSize: 12, color: C.muted }}>Qabul qilindi {fTime(o.checkingStartedAt)} · Berilgan vaqt {o.checkingDuration ?? '—'} daq</span>
+        {!returned && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flex: inline ? '0 1 auto' : '1 1 100%' }}>
+            {inline ? (
+              <>
+                <button type="button" className="ck-btn ck-ghost" onClick={onEtiroz} style={actBtn}><MessageSquareWarning size={16} aria-hidden="true" /> E'tiroz bildirish</button>
+                <button type="button" className="ck-btn ck-sec" onClick={onRetM} style={actBtn}><RotateCcw size={16} aria-hidden="true" /> Markinga qaytarish</button>
+                <button type="button" className="ck-btn ck-sec" onClick={onRetP} style={actBtn}><Undo2 size={16} aria-hidden="true" /> Pikingga qaytarish</button>
+              </>
+            ) : (
+              <div data-card-menu="" style={{ position: 'relative', flex: 'none' }}>
+                <button type="button" className="ck-btn ck-sec" aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Boshqa amallar" onClick={onMenu} style={{ width: 44, height: 44, padding: 0, color: C.ink2 }}>
+                  <Ellipsis size={18} />
+                </button>
+                {menuOpen && (
+                  <div role="menu" style={{ position: 'absolute', left: 0, bottom: 'calc(100% + 6px)', width: 240, background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10, boxShadow: SHADOW.toast, overflow: 'hidden', zIndex: 20 }}>
+                    <button type="button" role="menuitem" className="ck-menuitem" onClick={onRetM} style={menuBtn}><RotateCcw size={16} aria-hidden="true" /> Markinga qaytarish</button>
+                    <button type="button" role="menuitem" className="ck-menuitem" onClick={onRetP} style={{ ...menuBtn, borderTop: `1px solid ${C.lineInner}` }}><Undo2 size={16} aria-hidden="true" /> Pikingga qaytarish</button>
+                    <button type="button" role="menuitem" className="ck-menuitem" onClick={onEtiroz} style={{ ...menuBtn, borderTop: `1px solid ${C.lineInner}` }}><MessageSquareWarning size={16} aria-hidden="true" /> E'tiroz bildirish</button>
+                  </div>
+                )}
+              </div>
+            )}
+            <Button h={44} icon={ClipboardCheck} iconSize={17} data-card-primary="" onClick={onVerify} style={{ flex: inline ? '0 0 auto' : '1 1 auto' }}>Tafsilotlar va tasdiqlash</Button>
+          </div>
+        )}
+        {returned && (
+          <Link to="/checker/returned" className="ck-btn ck-sec" data-card-primary="" style={{ height: 44, padding: '0 18px', fontSize: 14, fontWeight: 600, flex: inline ? '0 0 auto' : '1 1 auto' }}>
+            <RotateCcw size={16} aria-hidden="true" /> Qaytganlarda tuzatish
+          </Link>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function LoadingCards({ cols }) {
+  return (
+    <div aria-busy="true" aria-label="Yuklanmoqda" className="ck-skel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {[0, 1, 2].map((i) => (
+        <div key={i} style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10 }}>
+          <div style={{ display: 'grid', gap: 20, padding: '18px 20px', gridTemplateColumns: cols }}>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 10 }}><Skel w="50%" h={16} bg={C.skel1} /><Skel w="70%" /><Skel w={90} h={20} r={6} /></span>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 12 }}><Skel w="80%" h={30} r={15} bg={C.skel3} /><Skel w="70%" h={30} r={15} bg={C.skel3} /></span>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 8 }}><Skel w="80%" /><Skel w="60%" /><Skel w="70%" /><Skel w="50%" /></span>
+            <Skel h={84} r={8} bg={C.skel3} />
+          </div>
+          <div style={{ height: 68, borderTop: `1px solid ${C.lineInner}`, background: C.footBg, borderRadius: '0 0 10px 10px' }} />
         </div>
-      ) : (
-        <>
-          <StatsRow orders={orders} />
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {orders.map((o, i) => <MineCard key={o.id} order={o} index={i} />)}
-          </div>
-        </>
-      )}
+      ))}
     </div>
   );
 }

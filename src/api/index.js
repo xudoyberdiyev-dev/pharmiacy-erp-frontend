@@ -113,6 +113,7 @@ export const checkerAPI = {
   updateLabel:  (id, data) => api.patch(`/checker/orders/${id}/label`, data),
   getReturned: () => api.get('/checker/orders/returned'),
   getEtirozli: () => api.get('/checker/etirozlar'),
+  getSentEtirozlar: () => api.get('/checker/etirozlar/sent'),
   respondEtirov: (id, data) => api.patch(`/checker/etirozlar/${id}/respond`, data),
   raiseEtirov: (id, data) => api.post(`/checker/orders/${id}/etirov`, data),
 };

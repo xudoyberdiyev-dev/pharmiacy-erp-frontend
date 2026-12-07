@@ -1,477 +1,301 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Printer, Pencil, Package, Save, RotateCcw, X, Lock, Info, SearchX } from 'lucide-react';
 import { orderAPI, checkerAPI } from '../../api';
-import toast from 'react-hot-toast';
-import { getErrorMessage } from '../../lib/errors';
-import { ArrowLeft, Printer, Building2, MapPin, FileSpreadsheet, Package, Pencil, X, Minus, Plus, Save, Box, RotateCcw } from 'lucide-react';
-import NotFoundState from '../../components/shared/NotFoundState';
+import { useAuth } from '../../context/AuthContext';
+import { C } from './ui/tokens';
+import {
+  Button, Chip, Segmented, StateCard, ErrorCard, SubmitError, Stepper, Skel,
+  ckToast, isInt, fDate, fTime,
+} from './ui/kit';
 
+// ─────────────────────────────────────────────────────────────────────────
+// Stiker chop etish — 6×6 sm quti stikerlari. Ekrandagi qism Checker paneli
+// uslubida; stikerning o'zi (chop etiladigan qism) avvalgidek qoladi.
+// Hujjatchi hujjat chiqargan bo'lsa (dispatchDocumentId) qutilarni
+// o'zgartirish yopiladi — hujjatdagi son bilan farq qilmasligi uchun.
+// ─────────────────────────────────────────────────────────────────────────
+
+const BOX_TYPES = [['SBOR', 'Sbor'], ['ORIGINAL', 'Original'], ['XALTA', 'Xalta']];
 const BOX_TYPE_LABELS = { SBOR: 'Sbor', ORIGINAL: 'Original', XALTA: 'Xalta' };
-const BOX_TYPES = [
-  { value: 'SBOR',     label: 'Sbor' },
-  { value: 'ORIGINAL', label: 'Original' },
-  { value: 'XALTA',    label: 'Xalta' },
-];
 const BOX_TYPE_COLORS = {
-  SBOR:     { bg: '#EFF6FF', border: '#BFDBFE', text: '#1D4ED8' },
+  SBOR: { bg: '#EFF6FF', border: '#BFDBFE', text: '#1D4ED8' },
   ORIGINAL: { bg: '#F0FDF4', border: '#BBF7D0', text: '#15803D' },
-  XALTA:    { bg: '#FFFBEB', border: '#FDE68A', text: '#B45309' },
+  XALTA: { bg: '#FFFBEB', border: '#FDE68A', text: '#B45309' },
 };
 
 function buildLabels(boxBreakdown) {
   const flat = [];
-  (boxBreakdown || []).forEach(({ type, count }) => {
-    for (let i = 0; i < count; i++) flat.push({ type });
-  });
-  const total = flat.length;
-  return flat.map((l, idx) => ({ ...l, index: idx + 1, total }));
+  (boxBreakdown || []).forEach(({ type, count }) => { for (let i = 0; i < count; i += 1) flat.push({ type }); });
+  return flat.map((l, idx) => ({ ...l, index: idx + 1, total: flat.length }));
 }
 
-function pad2(n) {
-  return String(n).padStart(2, '0');
-}
-
-function formatDateTime(value) {
-  const d = value ? new Date(value) : new Date();
-  const date = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`;
-  const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  return { date, time };
-}
-
+// Chop etiladigan stiker (o'lchami va tarkibi o'zgarmagan)
 function Label({ order, box }) {
   const color = BOX_TYPE_COLORS[box.type] || BOX_TYPE_COLORS.SBOR;
-  const { date, time } = formatDateTime(order.checkingDoneAt);
-  // Checker stiker uchun tahrirlagan bo'lsa (labelOrgName/labelAddress) —
-  // o'shani, aks holda klientning asl nomi/manzilini ko'rsatadi.
   const orgName = order.labelOrgName || order.client?.orgName;
   const address = order.labelAddress || order.client?.address;
-
+  const cap = { fontSize: 10, color: '#9CA3AF', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.025em', margin: 0 };
+  const ell = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
-    <div
-      className="label-card"
-      style={{
-        width: '6cm', height: '6cm', boxSizing: 'border-box',
-        border: '1px solid #E5E7EB', borderRadius: '10px', overflow: 'hidden',
-        background: '#fff', display: 'flex', flexDirection: 'column',
-      }}
-    >
-      <div style={{ padding: '0.26cm 0.3cm', borderBottom: '1px solid #E5E7EB' }} className="overflow-hidden">
-        <p className="text-[18px] font-black text-gray-900 leading-tight truncate">
-          {orgName}
-        </p>
-        <p className="text-[14px] text-gray-500 leading-tight truncate mt-0.5">
-          {address || '—'}
-        </p>
+    <div className="label-card" style={{ width: '6cm', height: '6cm', boxSizing: 'border-box', border: '1px solid #E5E7EB', borderRadius: 10, overflow: 'hidden', background: '#fff', display: 'flex', flexDirection: 'column', color: '#111827' }}>
+      <div style={{ padding: '0.26cm 0.3cm', borderBottom: '1px solid #E5E7EB', overflow: 'hidden' }}>
+        <p style={{ ...ell, margin: 0, fontSize: 18, fontWeight: 900, lineHeight: 1.25 }}>{orgName}</p>
+        <p style={{ ...ell, margin: '2px 0 0', fontSize: 14, color: '#6B7280', lineHeight: 1.25 }}>{address || '—'}</p>
       </div>
-
-      <div style={{ padding: '0.22cm 0.3cm', borderBottom: '1px solid #E5E7EB' }} className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wide">Faktura</p>
-          <p className="text-[16px] font-black text-gray-900 leading-tight truncate">{order.invoiceNumber}</p>
-        </div>
-        <div className="min-w-0 text-right">
-          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wide">Shartnoma</p>
-          <p className="text-[16px] font-black text-gray-900 leading-tight truncate">{order.contractNumber || '—'}</p>
-        </div>
+      <div style={{ padding: '0.22cm 0.3cm', borderBottom: '1px solid #E5E7EB', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ minWidth: 0 }}><p style={cap}>Faktura</p><p style={{ ...ell, margin: 0, fontSize: 16, fontWeight: 900, lineHeight: 1.25 }}>{order.invoiceNumber}</p></div>
+        <div style={{ minWidth: 0, textAlign: 'right' }}><p style={cap}>Shartnoma</p><p style={{ ...ell, margin: 0, fontSize: 16, fontWeight: 900, lineHeight: 1.25 }}>{order.contractNumber || '—'}</p></div>
       </div>
-
-      <div
-        style={{ padding: '0.22cm 0.3cm', borderBottom: '1px solid #E5E7EB' }}
-        className="flex-1 flex items-center justify-between"
-      >
-        <span
-          style={{ background: color.bg, color: color.text, border: `1.5px solid ${color.border}` }}
-          className="text-[15px] font-black uppercase tracking-wider px-3 py-1.5 rounded-lg"
-        >
+      <div style={{ padding: '0.22cm 0.3cm', borderBottom: '1px solid #E5E7EB', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span style={{ background: color.bg, color: color.text, border: `1.5px solid ${color.border}`, fontSize: 15, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', padding: '6px 12px', borderRadius: 8 }}>
           {BOX_TYPE_LABELS[box.type] || box.type}
         </span>
-        <div className="text-right">
-          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wide">Soni</p>
-          <span className="text-[30px] font-black text-gray-900 leading-none">{box.index}/{box.total}</span>
-        </div>
+        <div style={{ textAlign: 'right' }}><p style={cap}>Soni</p><span style={{ fontSize: 30, fontWeight: 900, lineHeight: 1 }}>{box.index}/{box.total}</span></div>
       </div>
-
-      <div style={{ padding: '0.2cm 0.3cm' }} className="flex items-center justify-between">
-        <div>
-          <p className="text-[9px] text-gray-400 font-bold uppercase tracking-wide">Sana</p>
-          <p className="text-[13px] font-bold text-gray-700">{date}</p>
-        </div>
-        <div className="text-right">
-          <p className="text-[9px] text-gray-400 font-bold uppercase tracking-wide">Vaqt</p>
-          <p className="text-[13px] font-bold text-gray-700">{time}</p>
-        </div>
+      <div style={{ padding: '0.2cm 0.3cm', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div><p style={{ ...cap, fontSize: 9 }}>Sana</p><p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#374151' }}>{fDate(order.checkingDoneAt || Date.now())}</p></div>
+        <div style={{ textAlign: 'right' }}><p style={{ ...cap, fontSize: 9 }}>Vaqt</p><p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#374151' }}>{fTime(order.checkingDoneAt || Date.now())}</p></div>
       </div>
     </div>
   );
 }
 
-// ── Stiker matnini (tashkilot nomi/manzil) tahrirlash paneli — klientning
-// o'z yozuvini o'zgartirmasdan, faqat SHU order stikeri uchun bekor qiladi.
-// Bo'sh qoldirilsa/"Aslicha qaytarish" bosilsa — klientning haqiqiy nomi/
-// manzili qaytariladi.
+function Panel({ title, hint, icon: Icon, onClose, children }) {
+  return (
+    <section className="ck-noprint" style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '14px 20px', borderBottom: `1px solid ${C.lineInner}` }}>
+        <Icon size={18} aria-hidden="true" style={{ color: C.ink3, marginTop: 2, flex: 'none' }} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{title}</h2>
+          {hint && <p style={{ margin: '2px 0 0', fontSize: 13, color: C.muted }}>{hint}</p>}
+        </div>
+        <button type="button" className="ck-ib" aria-label="Yopish" title="Yopish" onClick={onClose}><X size={18} /></button>
+      </div>
+      <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>{children}</div>
+    </section>
+  );
+}
+
+// Stiker matni (tashkilot/manzil) — faqat shu buyurtma stikeri uchun
 function EditLabelPanel({ order, onClose }) {
   const qc = useQueryClient();
   const [orgName, setOrgName] = useState(order.labelOrgName || order.client?.orgName || '');
   const [address, setAddress] = useState(order.labelAddress || order.client?.address || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [nameErr, setNameErr] = useState('');
   const isOverridden = !!(order.labelOrgName || order.labelAddress);
 
-  const mutation = useMutation({
-    mutationFn: (data) => checkerAPI.updateLabel(order.id, data),
-    onSuccess: () => {
-      toast.success('Stiker ma\'lumotlari yangilandi');
-      qc.invalidateQueries({ queryKey: ['order', order.id] });
-    },
-    onError: (e) => toast.error(getErrorMessage(e)),
-  });
-
-  const resetToDefault = () => {
-    setOrgName(order.client?.orgName || '');
-    setAddress(order.client?.address || '');
-    mutation.mutate({ labelOrgName: '', labelAddress: '' });
+  const save = async (data, msg) => {
+    setBusy(true); setErr(null);
+    try {
+      await checkerAPI.updateLabel(order.id, data);
+      ckToast.ok(msg);
+      await qc.invalidateQueries({ queryKey: ['order', order.id] });
+    } catch (e) { setErr(e); } finally { setBusy(false); }
   };
-
-  const canSave = orgName.trim().length > 0;
+  const onSave = () => {
+    if (!orgName.trim()) { setNameErr('Tashkilot nomini kiriting.'); document.getElementById('lb-org')?.focus(); return; }
+    save({ labelOrgName: orgName.trim(), labelAddress: address.trim() }, "Stiker ma'lumotlari yangilandi.");
+  };
+  const reset = () => {
+    setOrgName(order.client?.orgName || ''); setAddress(order.client?.address || '');
+    save({ labelOrgName: '', labelAddress: '' }, 'Stiker matni asl holiga qaytarildi.');
+  };
+  const field = { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 };
 
   return (
-    <div className="no-print bg-white rounded-2xl border-2 border-sky-200 shadow-sm p-4 space-y-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-sky-100 flex items-center justify-center">
-            <Building2 size={15} className="text-sky-600" />
-          </div>
-          <div>
-            <p className="font-black text-gray-900">Stiker matnini tahrirlash</p>
-            <p className="text-[11px] text-gray-400">Faqat shu stikerda ko'rinadi — klient yozuvi o'zgarmaydi</p>
-          </div>
+    <Panel title="Stiker matnini tahrirlash" hint="Faqat shu stikerda ko'rinadi — mijoz yozuvi o'zgarmaydi." icon={Pencil} onClose={onClose}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 14 }}>
+        <div style={field}>
+          <label htmlFor="lb-org" style={{ fontSize: 14, fontWeight: 600 }}>Tashkilot nomi</label>
+          <input id="lb-org" className={`ck-in ${nameErr ? 'invalid' : ''}`} value={orgName} disabled={busy} placeholder={order.client?.orgName} onChange={(e) => { setOrgName(e.target.value); setNameErr(''); }} />
+          {nameErr && <span style={{ fontSize: 12, color: C.danger.text }}>{nameErr}</span>}
         </div>
-        <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors">
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="grid sm:grid-cols-2 gap-3">
-        <div>
-          <label className="block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-1.5">Tashkilot nomi</label>
-          <input
-            value={orgName}
-            onChange={e => setOrgName(e.target.value)}
-            placeholder={order.client?.orgName}
-            className="w-full px-3.5 py-2.5 bg-gray-50 border-2 border-transparent rounded-xl text-sm font-semibold focus:outline-none focus:border-sky-400 focus:bg-white transition-all"
-          />
-        </div>
-        <div>
-          <label className="block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-1.5">Manzil</label>
-          <input
-            value={address}
-            onChange={e => setAddress(e.target.value)}
-            placeholder={order.client?.address || '—'}
-            className="w-full px-3.5 py-2.5 bg-gray-50 border-2 border-transparent rounded-xl text-sm font-semibold focus:outline-none focus:border-sky-400 focus:bg-white transition-all"
-          />
+        <div style={field}>
+          <label htmlFor="lb-addr" style={{ fontSize: 14, fontWeight: 600 }}>Manzil</label>
+          <input id="lb-addr" className="ck-in" value={address} disabled={busy} placeholder={order.client?.address || '—'} onChange={(e) => setAddress(e.target.value)} />
         </div>
       </div>
-
       {isOverridden && (
-        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 font-medium">
-          Bu stikerda klientning asl nomi/manzili o'rniga tahrirlangan matn ko'rsatilmoqda.
-        </p>
+        <div style={{ display: 'flex', gap: 10, padding: '12px 14px', background: C.info.box, border: `1px solid ${C.info.border}`, borderRadius: 8, fontSize: 13, color: C.primaryHover }}>
+          <Info size={16} aria-hidden="true" style={{ flex: 'none', marginTop: 1 }} />
+          <span>Bu stikerda mijozning asl nomi/manzili o'rniga tahrirlangan matn ko'rsatilmoqda.</span>
+        </div>
       )}
-
-      <div className="flex gap-2.5 pt-1">
-        {isOverridden && (
-          <button
-            onClick={resetToDefault}
-            disabled={mutation.isPending}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-gray-500 bg-gray-50 hover:bg-gray-100 transition-colors disabled:opacity-50"
-          >
-            <RotateCcw size={14} /> Aslicha qaytarish
-          </button>
-        )}
-        <button
-          onClick={() => mutation.mutate({ labelOrgName: orgName, labelAddress: address })}
-          disabled={!canSave || mutation.isPending}
-          className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 shadow-md shadow-sky-200 transition-all disabled:opacity-50"
-        >
-          <Save size={15} /> {mutation.isPending ? 'Saqlanmoqda...' : 'Saqlash'}
-        </button>
+      <SubmitError error={err} />
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+        {isOverridden && <Button variant="ghost" icon={RotateCcw} disabled={busy} onClick={reset}>Aslicha qaytarish</Button>}
+        <Button icon={Save} loading={busy} loadingLabel="Saqlanmoqda…" onClick={onSave}>Saqlash</Button>
       </div>
-    </div>
+    </Panel>
   );
 }
 
-// ── Qutilar sonini/tarkibini tahrirlash paneli — chek chiqarilgandan keyin ham
-// checker qutilar sonida xato payqasa shu yerdan tuzatib qayta saqlashi mumkin.
-// Order breakdown (Sbor/Original/Xalta) bilan chiqarilgan bo'lsa — 3 turli
-// hisoblagich, "oddiy son" rejimida chiqarilgan bo'lsa — bitta son maydoni.
+// Qutilar soni/tarkibi — chop etishdan keyin ham tuzatish mumkin (hujjat chiqmaguncha)
 function EditBoxesPanel({ order, onClose }) {
   const qc = useQueryClient();
   const hasBreakdown = Array.isArray(order.boxBreakdown) && order.boxBreakdown.length > 0;
+  const [mode, setMode] = useState(hasBreakdown ? 'types' : 'simple');
+  const [raw, setRaw] = useState(() => Object.fromEntries(BOX_TYPES.map(([k]) => [k, String((order.boxBreakdown || []).find((b) => b.type === k)?.count || 0)])));
+  const [simple, setSimple] = useState(String(order.boxCount || 1));
+  const [fieldErr, setFieldErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
 
-  const [rows, setRows] = useState(() =>
-    BOX_TYPES.map(t => ({
-      type: t.value,
-      count: (order.boxBreakdown || []).find(b => b.type === t.value)?.count || 0,
-    }))
-  );
-  const [simpleCount, setSimpleCount] = useState(order.boxCount || 1);
-  const [useBreakdown, setUseBreakdown] = useState(hasBreakdown);
+  const allValid = BOX_TYPES.every(([k]) => isInt(raw[k], 0));
+  const total = allValid ? BOX_TYPES.reduce((s, [k]) => s + parseInt(raw[k], 10), 0) : null;
 
-  const total = rows.reduce((s, r) => s + (r.count || 0), 0);
-
-  const updateCount = (type, count) => {
-    setRows(prev => prev.map(r => r.type === type ? { ...r, count: Math.max(0, count) } : r));
-  };
-
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (useBreakdown) {
-        const boxes = rows.filter(r => r.count > 0);
-        return checkerAPI.updateBoxes(order.id, { boxes });
+  const save = async () => {
+    if (mode === 'types') {
+      if (!allValid) { setFieldErr('0 yoki undan katta butun son kiriting.'); return; }
+      if (!total) { setFieldErr('Kamida bitta tur uchun quti sonini kiriting (Sbor, Original yoki Xalta).'); return; }
+    } else if (!isInt(simple, 1)) { setFieldErr('1 yoki undan katta butun son kiriting.'); return; }
+    setFieldErr(''); setBusy(true); setErr(null);
+    try {
+      if (mode === 'types') {
+        await checkerAPI.updateBoxes(order.id, { boxes: BOX_TYPES.map(([k]) => ({ type: k, count: parseInt(raw[k], 10) })).filter((b) => b.count > 0) });
+      } else {
+        await checkerAPI.updateBoxes(order.id, { boxCount: parseInt(simple, 10) });
       }
-      return checkerAPI.updateBoxes(order.id, { boxCount: simpleCount });
-    },
-    onSuccess: () => {
-      toast.success('Qutilar soni yangilandi');
-      qc.invalidateQueries({ queryKey: ['order', order.id] });
+      ckToast.ok(`Qutilar soni yangilandi (${mode === 'types' ? total : parseInt(simple, 10)} ta quti).`);
+      await qc.invalidateQueries({ queryKey: ['order', order.id] });
       qc.invalidateQueries({ queryKey: ['checker-history'] });
       onClose();
-    },
-    onError: (e) => toast.error(getErrorMessage(e)),
-  });
-
-  const canSave = useBreakdown ? total > 0 : simpleCount > 0;
+    } catch (e) { setErr(e); setBusy(false); }
+  };
 
   return (
-    <div className="no-print bg-white rounded-2xl border-2 border-sky-200 shadow-sm p-4 space-y-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-sky-100 flex items-center justify-center">
-            <Box size={15} className="text-sky-600" />
-          </div>
-          <p className="font-black text-gray-900">Qutilar sonini tahrirlash</p>
-        </div>
-        <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors">
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="flex items-center gap-2 bg-gray-50 rounded-xl p-1 w-fit">
-        <button
-          onClick={() => setUseBreakdown(true)}
-          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${useBreakdown ? 'bg-white text-sky-700 shadow-sm' : 'text-gray-500'}`}
-        >
-          Tur bo'yicha
-        </button>
-        <button
-          onClick={() => setUseBreakdown(false)}
-          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${!useBreakdown ? 'bg-white text-sky-700 shadow-sm' : 'text-gray-500'}`}
-        >
-          Oddiy son
-        </button>
-      </div>
-
-      {useBreakdown ? (
-        <div className="space-y-2">
-          {BOX_TYPES.map(({ value, label }) => {
-            const row = rows.find(r => r.type === value) || { count: 0 };
-            return (
-              <div key={value} className="flex items-center gap-2 bg-sky-50 rounded-xl p-2 border border-sky-100">
-                <span className="flex-1 px-3 py-2 rounded-lg bg-white text-sm font-bold text-gray-800">
-                  {label}
-                </span>
-                <div className="flex items-center gap-0.5 bg-white rounded-lg border border-gray-200 shrink-0">
-                  <button type="button" onClick={() => updateCount(value, row.count - 1)}
-                    className="w-8 h-8 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                    <Minus size={13} />
-                  </button>
-                  <input
-                    type="number" min="0" value={row.count}
-                    onChange={e => updateCount(value, parseInt(e.target.value) || 0)}
-                    className="w-10 text-center text-sm font-black outline-none bg-transparent"
-                  />
-                  <button type="button" onClick={() => updateCount(value, row.count + 1)}
-                    className="w-8 h-8 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-                    <Plus size={13} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          <div className="flex items-center justify-between px-3.5 py-2.5 bg-sky-600 rounded-xl">
-            <span className="text-xs font-bold text-sky-100">Jami</span>
-            <span className="text-lg font-black text-white">{total} ta quti</span>
+    <Panel title="Qutilar sonini tahrirlash" hint="Stikerlar yangi taqsimot bo'yicha qayta hosil bo'ladi." icon={Package} onClose={onClose}>
+      <Segmented label="Kiritish usuli" value={mode} onChange={(v) => { setMode(v); setFieldErr(''); }} options={[{ value: 'types', label: "Tur bo'yicha" }, { value: 'simple', label: 'Umumiy son' }]} />
+      {mode === 'types' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 420 }}>
+          {BOX_TYPES.map(([k, label]) => (
+            <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '6px 6px 6px 14px', border: `1px solid ${C.line}`, borderRadius: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 500 }}>{label}</span>
+              <Stepper raw={raw[k]} min={0} label={label} disabled={busy} invalid={!!fieldErr && !isInt(raw[k], 0)} onChange={(v) => { setRaw((r) => ({ ...r, [k]: v })); setFieldErr(''); }} />
+            </div>
+          ))}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', background: C.primary50, borderRadius: 8 }}>
+            <span style={{ fontSize: 14, color: C.primaryHover, fontWeight: 500 }}>Jami</span>
+            <span className="tnum" aria-live="polite" style={{ fontSize: 18, fontWeight: 600 }}>{total == null ? '—' : `${total} ta quti`}</span>
           </div>
         </div>
       ) : (
-        <div className="flex items-center gap-2 bg-sky-50 rounded-xl p-2 border border-sky-100 w-fit">
-          <button type="button" onClick={() => setSimpleCount(c => Math.max(1, c - 1))}
-            className="w-9 h-9 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-            <Minus size={14} />
-          </button>
-          <input
-            type="number" min="1" value={simpleCount}
-            onChange={e => setSimpleCount(Math.max(1, parseInt(e.target.value) || 1))}
-            className="w-16 text-center text-lg font-black outline-none bg-transparent"
-          />
-          <button type="button" onClick={() => setSimpleCount(c => c + 1)}
-            className="w-9 h-9 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:text-sky-600 transition-colors">
-            <Plus size={14} />
-          </button>
-          <span className="text-sm font-bold text-gray-500 ml-1">ta quti</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <Stepper raw={simple} min={1} label="Quti soni" disabled={busy} invalid={!!fieldErr} onChange={(v) => { setSimple(v); setFieldErr(''); }} />
+            <span style={{ fontSize: 14, color: C.muted }}>ta quti · stiker yaratilmaydi</span>
+          </div>
         </div>
       )}
-
-      <div className="flex gap-2.5 pt-1">
-        <button onClick={onClose} className="flex-1 py-2.5 rounded-xl text-sm font-bold text-gray-500 bg-gray-50 hover:bg-gray-100 transition-colors">
-          Bekor qilish
-        </button>
-        <button
-          onClick={() => mutation.mutate()}
-          disabled={!canSave || mutation.isPending}
-          className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 shadow-md shadow-sky-200 transition-all disabled:opacity-50"
-        >
-          <Save size={15} /> {mutation.isPending ? 'Saqlanmoqda...' : 'Saqlash'}
-        </button>
+      {fieldErr && <span role="alert" style={{ fontSize: 13, color: C.danger.text, fontWeight: 500 }}>{fieldErr}</span>}
+      <SubmitError error={err} override={{ conflict: ["O'zgartirib bo'lmaydi", "Bu buyurtma qutilarini o'zgartirishga ruxsat yo'q yoki holati o'zgargan."] }} />
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+        <Button variant="sec" disabled={busy} onClick={onClose}>Bekor qilish</Button>
+        <Button icon={Save} loading={busy} loadingLabel="Saqlanmoqda…" onClick={save}>Saqlash</Button>
       </div>
-    </div>
+    </Panel>
   );
 }
 
 export default function CheckerPrintPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [editing, setEditing] = useState(false);
+  const { logout } = useAuth();
+  const [panel, setPanel] = useState(null); // 'label' | 'boxes'
 
-  const { data: order, isLoading, error } = useQuery({
-    queryKey: ['order', id],
-    queryFn: () => orderAPI.getOne(id),
-    select: r => r.data.data,
-  });
+  const q = useQuery({ queryKey: ['order', id], queryFn: () => orderAPI.getOne(id), select: (r) => r.data.data });
+  const order = q.data;
+  const back = () => (window.history.length > 1 ? navigate(-1) : navigate('/checker/history'));
 
-  if (isLoading) {
+  if (q.isLoading) {
     return (
-      <div className="py-20 flex flex-col items-center gap-3">
-        <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-        <p className="text-sm text-gray-400">Yuklanmoqda...</p>
+      <div aria-busy="true" aria-label="Yuklanmoqda" className="ck-skel" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <Skel w={260} h={24} bg={C.skel1} />
+        <Skel h={76} r={10} bg="#fff" />
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>{[0, 1, 2].map((i) => <Skel key={i} w={227} h={227} r={10} bg="#fff" />)}</div>
       </div>
     );
   }
-
   if (!order) {
-    return <NotFoundState error={error} backTo="/checker/mine" />;
+    if (q.error?.response?.status === 404 || !q.error) {
+      return <StateCard icon={SearchX} title="Buyurtma topilmadi" text="Buyurtma o'chirilgan yoki sizga tegishli emas." action={<Button variant="sec" icon={ArrowLeft} onClick={() => navigate('/checker/history')}>Tarixga qaytish</Button>} />;
+    }
+    return <ErrorCard error={q.error} endpoint={`/orders/${id}`} onRetry={() => q.refetch()} onRelogin={() => { logout(); navigate('/login'); }} />;
   }
 
   const labels = buildLabels(order.boxBreakdown);
+  const locked = !!order.dispatchDocumentId;
+  const dl = { margin: 0, display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 };
 
   return (
-    <div className="space-y-5">
+    <>
       <style>{`
         @media print {
           @page { size: 6cm 6cm; margin: 0; }
           body * { visibility: hidden; }
           #print-area, #print-area * { visibility: visible; }
-          #print-area { position: absolute; top: 0; left: 0; }
-          .label-card { page-break-after: always; }
+          #print-area { position: absolute; top: 0; left: 0; gap: 0 !important; padding: 0 !important; background: none !important; border: none !important; }
+          .label-card { page-break-after: always; border-radius: 0 !important; }
           .label-card:last-child { page-break-after: auto; }
         }
       `}</style>
 
-      {/* Header — screen only */}
-      <div className="no-print flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <button onClick={() => navigate(-1)}
-            className="w-9 h-9 rounded-xl border border-gray-200 flex items-center justify-center text-gray-400 hover:text-sky-600 hover:border-sky-300 transition-colors">
-            <ArrowLeft size={16} />
-          </button>
-          <div>
-            <h1 className="text-xl font-black text-gray-900 tracking-tight flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-sky-100 flex items-center justify-center">
-                <Printer size={16} className="text-sky-600" />
-              </div>
-              Chek qog'oz chiqarish
-            </h1>
-            <p className="text-sm text-gray-400 mt-0.5 ml-10 font-medium">
-              Faktura: {order.invoiceNumber} · {order.client?.orgName}
-            </p>
+      <div className="ck-noprint" style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 0 }}>
+          <button type="button" className="ck-ib bordered" aria-label="Orqaga" title="Orqaga" onClick={back} style={{ marginTop: 2 }}><ArrowLeft size={18} /></button>
+          <div style={{ minWidth: 0 }}>
+            <h1 tabIndex={-1} data-page-title="" style={{ margin: 0, fontSize: 24, lineHeight: 1.25, fontWeight: 600, letterSpacing: '-0.015em', outline: 'none' }}>Stiker chop etish</h1>
+            <p className="tnum" style={{ margin: '4px 0 0', fontSize: 14, color: C.muted }}>{order.invoiceNumber} · {order.client?.orgName || '—'}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setEditing(v => !v)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-colors ${
-              editing ? 'text-sky-700 bg-sky-100' : 'text-sky-600 bg-sky-50 hover:bg-sky-100'
-            }`}
-          >
-            <Pencil size={15} /> Tahrirlash
-          </button>
-          <button
-            onClick={() => window.print()}
-            disabled={labels.length === 0}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white
-              bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700
-              shadow-md shadow-sky-200 transition-all disabled:opacity-50"
-          >
-            <Printer size={16} /> Chop etish ({labels.length} ta)
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Button variant="sec" icon={Pencil} aria-pressed={panel === 'label'} onClick={() => setPanel((p) => (p === 'label' ? null : 'label'))}>Stiker matni</Button>
+          <Button variant="sec" icon={locked ? Lock : Package} disabled={locked} aria-pressed={panel === 'boxes'} title={locked ? "Hujjat chiqarilgan — qutilar sonini o'zgartirib bo'lmaydi" : undefined} onClick={() => setPanel((p) => (p === 'boxes' ? null : 'boxes'))}>Qutilarni tahrirlash</Button>
+          <Button icon={Printer} disabled={labels.length === 0} onClick={() => window.print()}>Chop etish ({labels.length} ta)</Button>
         </div>
       </div>
 
-      {editing && (
-        <div className="space-y-4">
-          <EditLabelPanel order={order} onClose={() => setEditing(false)} />
-          <EditBoxesPanel order={order} onClose={() => setEditing(false)} />
+      {locked && (
+        <div className="ck-noprint" style={{ display: 'flex', gap: 10, padding: '12px 14px', background: C.info.box, border: `1px solid ${C.info.border}`, borderRadius: 8, fontSize: 13, color: C.primaryHover }}>
+          <Lock size={16} aria-hidden="true" style={{ flex: 'none', marginTop: 1 }} />
+          <span>Hujjatchi bu buyurtma uchun hujjat chiqargan. Qutilar sonini o'zgartirib bo'lmaydi — stikerlarni faqat qayta chop etish mumkin.</span>
         </div>
       )}
 
-      {/* Order summary — screen only */}
-      <div className="no-print bg-white rounded-2xl border border-gray-100 shadow-sm p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="flex items-center gap-2">
-          <Building2 size={14} className="text-gray-400" />
-          <div>
-            <p className="text-[10px] text-gray-400 font-bold uppercase">Tashkilot {order.labelOrgName && <span className="text-sky-500 normal-case">(tahrirlangan)</span>}</p>
-            <p className="text-sm font-bold text-gray-800 truncate max-w-[140px]">{order.labelOrgName || order.client?.orgName}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <MapPin size={14} className="text-gray-400" />
-          <div>
-            <p className="text-[10px] text-gray-400 font-bold uppercase">Manzil {order.labelAddress && <span className="text-sky-500 normal-case">(tahrirlangan)</span>}</p>
-            <p className="text-sm font-bold text-gray-800 truncate max-w-[140px]">{order.labelAddress || order.client?.address || '—'}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <FileSpreadsheet size={14} className="text-gray-400" />
-          <div>
-            <p className="text-[10px] text-gray-400 font-bold uppercase">Faktura</p>
-            <p className="text-sm font-bold text-gray-800">{order.invoiceNumber}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Package size={14} className="text-gray-400" />
-          <div>
-            <p className="text-[10px] text-gray-400 font-bold uppercase">Jami quti</p>
-            <p className="text-sm font-bold text-gray-800">{order.boxCount ?? labels.length} ta</p>
-          </div>
-        </div>
+      {panel === 'label' && <EditLabelPanel order={order} onClose={() => setPanel(null)} />}
+      {panel === 'boxes' && !locked && <EditBoxesPanel order={order} onClose={() => setPanel(null)} />}
+
+      <div className="ck-noprint" style={{ background: '#fff', border: `1px solid ${C.line}`, borderRadius: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 16, padding: '14px 20px' }}>
+        <dl style={dl}><dt style={{ fontSize: 13, color: C.muted, display: 'flex', alignItems: 'center', gap: 6 }}>Tashkilot {order.labelOrgName && <Chip tone="info" h={20} dot={false}>tahrirlangan</Chip>}</dt><dd className="ck-ell" style={{ margin: 0, fontSize: 14, fontWeight: 500 }}>{order.labelOrgName || order.client?.orgName || '—'}</dd></dl>
+        <dl style={dl}><dt style={{ fontSize: 13, color: C.muted, display: 'flex', alignItems: 'center', gap: 6 }}>Manzil {order.labelAddress && <Chip tone="info" h={20} dot={false}>tahrirlangan</Chip>}</dt><dd className="ck-ell" style={{ margin: 0, fontSize: 14, fontWeight: 500 }}>{order.labelAddress || order.client?.address || '—'}</dd></dl>
+        <dl style={dl}><dt style={{ fontSize: 13, color: C.muted }}>Faktura</dt><dd className="tnum" style={{ margin: 0, fontSize: 14, fontWeight: 500 }}>{order.invoiceNumber}</dd></dl>
+        <dl style={dl}><dt style={{ fontSize: 13, color: C.muted }}>Jami quti</dt><dd className="tnum" style={{ margin: 0, fontSize: 14, fontWeight: 500 }}>{order.boxCount ?? labels.length} ta</dd></dl>
       </div>
 
       {labels.length === 0 ? (
-        <div className="no-print bg-white rounded-2xl border border-gray-100 shadow-sm py-16 text-center">
-          <Package size={28} className="text-gray-200 mx-auto mb-3" />
-          {order.boxCount > 0 ? (
-            <>
-              <p className="text-gray-500 text-sm font-bold">Bu order {order.boxCount} ta quti sifatida (oddiy son) qayd etilgan</p>
-              <p className="text-gray-400 text-xs mt-1">Stiker chop etish uchun "Tahrirlash" tugmasi orqali tur bo'yicha (Sbor/Original/Xalta) taqsimlang</p>
-            </>
-          ) : (
-            <p className="text-gray-400 text-sm font-medium">Bu order uchun quti ma'lumoti topilmadi</p>
-          )}
+        <div className="ck-noprint">
+          <StateCard
+            icon={Package}
+            title={order.boxCount > 0 ? `Bu buyurtma ${order.boxCount} ta quti sifatida stikersiz yakunlangan` : "Bu buyurtma uchun quti ma'lumoti topilmadi"}
+            text={order.boxCount > 0 && !locked ? "Stiker chop etish uchun «Qutilarni tahrirlash» orqali qutilarni tur bo'yicha (Sbor, Original, Xalta) taqsimlang." : null}
+            action={order.boxCount > 0 && !locked ? <Button variant="sec" icon={Package} onClick={() => setPanel('boxes')}>Qutilarni tahrirlash</Button> : null}
+          />
         </div>
       ) : (
-        <div id="print-area" className="flex flex-wrap gap-4">
-          {labels.map((box, i) => <Label key={i} order={order} box={box} />)}
-        </div>
+        <section aria-label="Stikerlar" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="ck-noprint" style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Stikerlar ko'rinishi</h2>
+            <span className="tnum" style={{ fontSize: 13, color: C.muted }}>6×6 sm · {labels.length} ta</span>
+          </div>
+          <div id="print-area" style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+            {labels.map((box) => <Label key={box.index} order={order} box={box} />)}
+          </div>
+        </section>
       )}
-    </div>
+    </>
   );
 }
